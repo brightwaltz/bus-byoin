@@ -1,0 +1,153 @@
+{
+ "city": "kumamoto",
+ "city_name": "熊本市",
+ "day": "20261209",
+ "note": "自動計算・事業者の時刻表との照合なし",
+ "valid_until": "20261228",
+ "feeds": [
+  {
+   "feed": "SuperBanpeiyu",
+   "feed_name": "すーぱーばんぺいゆ",
+   "operator": "株式会社神園交通",
+   "publisher": "株式会社神園交通",
+   "license": "CC BY 4.0",
+   "license_url": "https://creativecommons.org/licenses/by/4.0/deed.ja",
+   "version": "20260918改正",
+   "start": "20260918",
+   "end": "20270917",
+   "trips_on_day": 16,
+   "source": {
+    "url": "https://api.gtfs-data.jp/v2/organizations/kamizonokotsu/feeds/SuperBanpeiyu/files/feed.zip",
+    "bytes": 4411,
+    "sha256": "bb722eebab469facc8f214b6c4c285c79398519893e5c53a21fd172326e45d57",
+    "retrieved_utc": "2026-11-23T06:01:00Z"
+   }
+  },
+  {
+   "feed": "kuma-bus",
+   "feed_name": "熊本バス",
+   "operator": "熊本バス",
+   "publisher": "熊本バス",
+   "license": "CC BY 4.0",
+   "license_url": "https://creativecommons.org/licenses/by/4.0/deed.ja",
+   "version": "20261001_20261123",
+   "start": "20261001",
+   "end": "20270224",
+   "trips_on_day": 343,
+   "source": {
+    "url": "https://api.gtfs-data.jp/v2/organizations/kuma-bus/feeds/kuma-bus/files/feed.zip",
+    "bytes": 739245,
+    "sha256": "8835774f19953aab9f1e83d3e083c13928176692527eaeac30b3361826c55579",
+    "retrieved_utc": "2026-11-23T06:01:03Z"
+   }
+  },
+  {
+   "feed": "kumamoto-toshibus",
+   "feed_name": "熊本都市バス",
+   "operator": "熊本都市バス",
+   "publisher": "熊本都市バス",
+   "license": "CC BY 4.0",
+   "license_url": "https://creativecommons.org/licenses/by/4.0/deed.ja",
+   "version": "20260606_20261123",
+   "start": "20260606",
+   "end": "20270224",
+   "trips_on_day": 1073,
+   "source": {
+    "url": "https://api.gtfs-data.jp/v2/organizations/kumamoto-toshibus/feeds/kumamoto-toshibus/files/feed.zip",
+    "bytes": 964441,
+    "sha256": "2081a3f80cec9d2d2faf89e0d42ef4b768b00535b79b4762f1a0cbf7609bd130",
+    "retrieved_utc": "2026-11-23T06:01:07Z"
+   }
+  },
+  {
+   "feed": "kumamotodentetsu",
+   "feed_name": "熊本電鉄電車",
+   "operator": "熊本電鉄",
+   "publisher": "熊本電鉄",
+   "license": "CC0 1.0",
+   "license_url": "https://creativecommons.org/publicdomain/zero/1.0/deed.ja",
+   "version": "2026v4_20260511dia_rev1111-2026年11月11日 12時06分17秒-西沢ツールver9.05",
+   "start": "20260511",
+   "end": "20261228",
+   "trips_on_day": 151,
+   "source": {
+    "url": "https://api.gtfs-data.jp/v2/organizations/kumamotodentetsu/feeds/kumamotodentetsu/files/feed.zip",
+    "bytes": 32334,
+    "sha256": "0e32468dcbad74cf89c248d206f55fdcde3a31700f2df289d44ec5c643664859",
+    "retrieved_utc": "2026-11-23T06:01:12Z"
+   }
+  },
+  {
+   "feed": "kumamotodentetsu-bus",
+   "feed_name": "熊本電鉄バス",
+   "operator": "熊本電鉄バス",
+   "publisher": "熊本電鉄バス",
+   "license": "CC BY 4.0",
+   "license_url": "https://creativecommons.org/licenses/by/4.0/deed.ja",
+   "version": "20261123_20261123",
+   "start": "20261123",
+   "end": "20270302",
+   "trips_on_day": 486,
+   "source": {
+    "url": "https://api.gtfs-data.jp/v2/organizations/kumamotodentetsu/feeds/kumamotodentetsu-bus/files/feed.zip",
+    "bytes": 1826370,
+    "sha256": "49930fece1310276cb1fa42dd9c3837acd67ec2e5534b8633ce1174c6b7356b5",
+    "retrieved_utc": "2026-11-23T06:01:10Z"
+   }
+  },
+  {
+   "feed": "kumamotoshiden",
+   "feed_name": "熊本市電",
+   "operator": "熊本市交通局",
+   "publisher": "熊本市交通局",
+   "license": "CC BY 2.1 JP",
+   "license_url": "https://creativecommons.org/licenses/by/2.1/jp/",
+   "version": "-2025年04月03日 10時57分43秒-西沢ツールver8.22熊本市電用拡張",
+   "start": "20250601",
+   "end": "20270331",
+   "trips_on_day": 380,
+   "source": {
+    "url": "https://api.gtfs-data.jp/v2/organizations/kumamoto-shiden/feeds/kumamotoshiden/files/feed.zip",
+    "bytes": 205504,
+    "sha256": "f113520ead4a40295c552fb76baefa13a7701beb099f0abc564cfa9d974af383",
+    "retrieved_utc": "2026-11-23T06:01:04Z"
+   }
+  },
+  {
+   "feed": "sankobus",
+   "feed_name": "産交バス",
+   "operator": "九州産交バス",
+   "publisher": "九州産交バス",
+   "license": "CC BY 4.0",
+   "license_url": "https://creativecommons.org/licenses/by/4.0/deed.ja",
+   "version": "20261104_20261123",
+   "start": "20261104",
+   "end": "20270224",
+   "trips_on_day": 2401,
+   "source": {
+    "url": "https://api.gtfs-data.jp/v2/organizations/sankobus/feeds/sankobus/files/feed.zip",
+    "bytes": 5917987,
+    "sha256": "cd538e636a68be8dd77af9a84a82c60680d2331ae8fd22688e73d484de9d7d90",
+    "retrieved_utc": "2026-11-23T06:01:15Z"
+   }
+  }
+ ],
+ "licenses": [
+  "CC BY 2.1 JP",
+  "CC BY 4.0",
+  "CC0 1.0"
+ ],
+ "boundary": {
+  "name": "国土数値情報 行政区域データ（N03-20250101_43、国土交通省）",
+  "url": "https://nlftp.mlit.go.jp/ksj/gml/data/N03/N03-2025/N03-20250101_43_GML.zip"
+ },
+ "hospitals": {
+  "name": "医療情報ネット（ナビイ）オープンデータ（2026-06-01、厚生労働省）"
+ },
+ "listing": {
+  "name": "GTFS データリポジトリのフィードの一覧（2026-11-23 取得）",
+  "license": "CC BY 4.0",
+  "url": "https://api.gtfs-data.jp/v2/feeds"
+ },
+ "how": "ライセンスは GTFS データリポジトリの一覧（付帯データ、CC BY 4.0）から。事業者・版・有効期間はフィードの agency.txt・feed_info.txt から"
+}
