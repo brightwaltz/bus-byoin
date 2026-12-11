@@ -8,6 +8,7 @@ import { prepCityTowns, townFind } from "./addr_town.js";
 import { composeTT } from "./day.js";
 import { loadShapes, cutLeg } from "./shape.js";
 import { prepBurden, burdenTimes } from "./burden.js";
+import { SAMPLES_BY_CITY } from "./samples.js";
 
 const L = window.L;
 // 市（11/23、試し B）：# に「kumamoto」（#kumamoto だけでも、#kumamoto&lat=… でも）があれば熊本市（試し）。それ以外は高知市で、
@@ -28,7 +29,7 @@ const KUMA = CITY !== "kochi";
 const CODE = NATION ? CITY.slice(1) : null;   // 全国の束の市区町村コード（5 桁）
 let CITY_NAME = CITY === "kumamoto" ? "熊本市" : NATION ? "この市区町村" : "高知市";   // 全国の束は読んだ後に base.city_name にする
 if (CITY === "kumamoto") document.body.classList.add("city-kumamoto");
-if (NATION) document.body.classList.add("city-nation");   // 高知市だけのもの（地区ごと・見本の家・冒頭の数字）を隠すのは熊本市と同じ
+if (NATION) document.body.classList.add("city-nation");   // 高知市だけのもの（地区ごと・冒頭の数字）を隠すのは熊本市と同じ。見本の家は samples.js にある市だけ出す（12/10）
 const SAMPLES = [
   // 時刻つきの見本（11/22 夜）：土佐山から 15 時に出ると、帰りのバスが早く終わるので内科の 22 院が「滞在が短ければ」になる。
   // 見直しで「5 段の真ん中（○・△）が一度も出ない」と挙がった。11/24 夜に先頭へ（試作 V1）
@@ -96,6 +97,15 @@ const CHUKAKU = new Set([
   "28203", "28204", "29201", "30201", "31201", "32201", "33202", "34202", "34207", "35201", "37201", "38201", "39201", "40203",
   "42201", "42202", "44201", "45201", "46201", "47201",
 ]);
+// 閉院などを地方厚生局の保険医療機関の一覧（2026 年 12 月 1 日時点）と照らした市（12/10、docs/閉院の照合.md）。
+// 熊本市・全国の束の画面では、出典と受付時間の注意に「照らした」と書き、hospital_info.json の外した病院のうちその市の分だけを出す
+const CLOSURE_CHECKED = new Set(["06201", "23100", "24201", "30201", "33100", "34100", "36201", "41201", "43100", "44201"]);
+const CLOSURE_TEXT = "地方厚生局の保険医療機関の一覧（2026 年 12 月 1 日時点）";
+const closureCode = () => (CITY === "kumamoto" ? "43100" : CODE);
+// 時刻表の照合（12/10、docs/時刻表の照合_10市.md）：事業者の Web の時刻表と照らした市 {市区町村コード: [選んだ区間, 照らせた区間]}。
+// 照らせた区間はすべて発の時刻が同じだった（食い違い 0）。照らせなかったのは、停留所の時刻が公表されていない区間
+const TT_CHECKED = { "06201": [10, 10], "23100": [10, 10], "24201": [10, 10], "30201": [10, 10], "33100": [10, 8], "34100": [10, 10], "36201": [10, 10], "41201": [10, 10], "43100": [10, 10], "44201": [10, 10] };
+const ttChecked = () => (KUMA ? TT_CHECKED[closureCode()] : null);   // 熊本市・全国の束の市区町村コード（高知市は使わない）
 // 候補・選択に添える層の言葉
 const layerText = (e) => (e[2] === "part" ? "判定あり（一部のデータ）" : "判定あり");   // 11/25 追記 12：「試し」を外す
 const ORDER = ["歩いて行ける", ...VERDICTS5, "停留所が遠い", "受付は終わり", "受付なし", "未設定", "位置の情報なし"];   // 歩いて行ける病院を先頭に（11/22、56 番目に埋もれていた）
@@ -298,6 +308,11 @@ async function initCity(base, ring, tt) {
   // 時刻表データの版の確かめ（scripts/check_versions.py、11/23）。無くても画面は動く
   state.versions = await fetch("data/versions.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
   }
+  if (KUMA && CLOSURE_CHECKED.has(closureCode())) {
+    // 照らした市：外した病院の理由（hospital_info.json の exclude・exclude_city）のうち、この市の分だけ。高知市用の h・sources とは混ぜない
+    const hi = await fetch("data/hospital_info.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    state.closureEx = hi ? Object.entries(hi.exclude || {}).filter(([id]) => hi.exclude_city?.[id] === closureCode()).map(([, x]) => x) : null;
+  }
   // 地図から外した病院（scripts/excluded.py → hospital_info.json の exclude）。表は ingest の段で外してあるが、古い表と組んだときのために
   // ここでも外す。合成・判定はすべて base.hospitals の並びで引くので、最初に外す
   const ex = state.info?.exclude || {};
@@ -425,7 +440,8 @@ async function showCityPick(on) {
 }
 
 // 高知市だけの欄（11/28 回 6 の F7。追記 12 の A で外した 1 文を戻す。市を替えると説明なしに消えた、と見直しで挙がった）
-const KOCHI_ONLY = `<p>地区ごとの表示・冒頭の数字・見本の家・病院の公表情報・乗る回数ごとの便の一覧は、今は高知市だけです。</p>`;
+// 12/10：見本の家は名前を出す 10 市にも置いた（docs/見本の家.md）。見本のある市では「見本の家」を挙げない
+const KOCHI_ONLY = () => `<p>地区ごとの表示・冒頭の数字・${SAMPLES_BY_CITY[CITY] ? "" : "見本の家・"}病院の公表情報・乗る回数ごとの便の一覧は、今は高知市だけです。</p>`;
 // 熊本市（試し）の画面の文：上の説明・試しの注意（必ず出す）・探す欄の例・計算に入っていないもの・受付時間のデータについて。
 // 高知市の文は index.html のまま（ここは熊本市と全国の束のときだけ呼ぶ）
 function fillCityTexts() {
@@ -438,7 +454,7 @@ function fillCityTexts() {
   // 11/25 追記 12（試しの表示をやめた）：注意の枠をやめ、データの説明は畳む。照合していないことは出典と経路の欄に残す
   // 11/28 回 6（F1・F7）：上の説明は 1 文だけにし（index.html のまま）、市の文はこの畳みの先頭へ。高知市だけの欄の 1 文を戻す
   $("city-data").innerHTML = `<details class="more-opts"><summary>熊本市の時刻表データについて</summary>` +
-    `<p>熊本市が対象で、バス・市電・電車の ${ops.length} 事業者（下の「出典」に一覧）の時刻表データ（GTFS）に載っている便で計算しています。</p>` + KOCHI_ONLY +
+    `<p>熊本市が対象で、バス・市電・電車の ${ops.length} 事業者（下の「出典」に一覧）の時刻表データ（GTFS）に載っている便で計算しています。</p>` + KOCHI_ONLY() +
     `<p>${esc(base.weekday_rule.text)}。日付で選べるのは、どの事業者も ${mdw(base.day)}と同じ便が走る ${ds.map(mdw).join("・")} だけです。` +
     (c ? `時刻表データの期限は ${ymd(c.valid_until)} まで（${esc(last.join("・"))}の版）です。` : "") + `</p></details>`;
   $("city-data").setAttribute("aria-label", "熊本市の時刻表データ");
@@ -449,7 +465,7 @@ function fillCityTexts() {
     `これらが使える地区では、実際に通える病院はもっと多いことがあります。「行けない」「片道だけ」は、<strong>時刻表データに載っている便では</strong>という意味です。` +
     `運賃、土日の便と土曜の外来、診療所（医院・クリニック）も入れていません。`;
   $("hours-text").innerHTML = `受付時間は、医療情報ネット（ナビイ）のオープンデータ（2026 年 6 月 1 日時点）です。病院が報告したままの値で、古いものや誤りを含むことがあります。` +
-    `受付が 0:00〜0:00 のような枠は使っていません。熊本市の病院は、公式サイトとの照らし合わせも、閉院した病院の確かめもしていません。` +
+    `受付が 0:00〜0:00 のような枠は使っていません。${CLOSURE_CHECKED.has("43100") ? `熊本市の病院は、公式サイトとの照らし合わせはしていません。閉院などは${CLOSURE_TEXT}と照らしました。` : "熊本市の病院は、公式サイトとの照らし合わせも、閉院した病院の確かめもしていません。"}` +
     `<strong>初めてかかるとき（初診）は受付の終わりが早い病院があります。</strong><strong>出かける前に、病院に受付時間を確かめてください。</strong>`;
 }
 
@@ -488,7 +504,7 @@ function fillNationTexts() {
   $("city-data").innerHTML =
     // 11/28 回 6（F1・F7）：市の文は畳みの先頭へ。高知市だけの欄の 1 文を戻す
     `<details class="more-opts"><summary>${esc(N)}の時刻表データについて</summary>` +
-    `<p>${esc((base.pref || "") + N)}が対象で、バスなど ${ops.length} 事業者（下の「出典」に一覧）の時刻表データ（GTFS）に載っている便で計算しています。</p>` + KOCHI_ONLY +
+    `<p>${esc((base.pref || "") + N)}が対象で、バスなど ${ops.length} 事業者（下の「出典」に一覧）の時刻表データ（GTFS）に載っている便で計算しています。</p>` + KOCHI_ONLY() +
     `<p>${c?.feeds?.some((f) => f.source_name) ? "GTFS データリポジトリなど（下の「出典」）" : "GTFS データリポジトリ"}の時刻表データのうち、この市区町村の家の側か病院の近くに停まる便で計算しています。` +
     (PART ? "" : `主な事業者の時刻表データがそろうかは、国土数値情報のバス停（2022 年）のうち近くに時刻表データの停留所がある割合${ratioText()}で確かめました。`) + `</p>` +
     communityNote() + demandNote() +
@@ -505,7 +521,7 @@ function fillNationTexts() {
     (PART ? `「見つからない」「行きだけ見つかった」は、<strong>時刻表データに載っている便では</strong>という意味です。` : `「行けない」「片道だけ」は、<strong>時刻表データに載っている便では</strong>という意味です。`) +
     `運賃、土日の便と土曜の外来、診療所（医院・クリニック）も入れていません。`;
   $("hours-text").innerHTML = `受付時間は、医療情報ネット（ナビイ）のオープンデータ（2026 年 6 月 1 日時点）です。病院が報告したままの値で、古いものや誤りを含むことがあります。` +
-    `受付が 0:00〜0:00 のような枠は使っていません。${esc(N)}の病院は、公式サイトとの照らし合わせも、閉院した病院の確かめもしていません。` +
+    `受付が 0:00〜0:00 のような枠は使っていません。${esc(N)}の病院は、公式サイトとの照らし合わせ${CLOSURE_CHECKED.has(CODE) ? `はしていません。閉院などは${CLOSURE_TEXT}と照らしました。` : "も、閉院した病院の確かめもしていません。"}` +
     `<strong>初めてかかるとき（初診）は受付の終わりが早い病院があります。</strong><strong>出かける前に、病院に受付時間を確かめてください。</strong>`;
 }
 // そろいの割合に、分母と分子を添える（11/23 夜 22 時。民間・公営の路線バスの停留所が数か所しかない町がある：164 のうち 17 は 10 か所未満）
@@ -718,9 +734,17 @@ function fillControls() {
     }
   });
   $("dept").addEventListener("change", (e) => { state.dept = e.target.value || null; render(); saveHash(); });
-  document.querySelectorAll("[data-sample]").forEach((b) => {
-    const s = SAMPLES[Number(b.dataset.sample)];
+  // 見本の家のボタンは件数から作る（12/10）。高知市は SAMPLES の 5 つ、名前を出すほかの市は samples.js（scripts/sample_homes.py）の 2 つ。
+  // 見本の無い市区町村は欄を隠したまま（index.html で hidden）
+  const samples = CITY === "kochi" ? SAMPLES : SAMPLES_BY_CITY[CITY] || [];
+  const box = document.querySelector(".samples");
+  box.hidden = !samples.length;
+  samples.forEach((s, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.sample = String(i);
     b.textContent = s.label;
+    box.append(b);
     b.addEventListener("click", () => {
       setHome(s.lat, s.lon, true, true, `見本の家「${s.label.replace(/（.*$/, "")}」`);
       if (s.t || state.t !== null) { $("time").value = s.t || ""; $("time").dispatchEvent(new Event("change")); }
@@ -753,7 +777,8 @@ function fillNotes() {
     (state.versions ? `<li>時刻表データの期限：いちばん早く切れるのは ${esc(state.versions.feeds.find((f) => f.used_end === state.versions.earliest_end)?.operator ?? "")} の版（${ymd(state.versions.earliest_end)} まで）。` +
       `GTFS データリポジトリの API で、計算に入れた版より新しい版が${state.versions.feeds.some((f) => f.needs_update) ? `あること（${state.versions.feeds.filter((f) => f.needs_update).map((f) => esc(f.operator)).join("・")}）` : "出ていないこと"}を ${ymd(state.versions.checked_at.replaceAll("-", ""))} に確かめた（scripts/check_versions.py）</li>` : "") +
     `<li>病院と受付時間：${NAVII_CREDIT()}。` +
-    `${Object.values(state.info?.exclude || {}).map((x) => `外した病院：${esc(x)}`).join("。")}</li>` +
+    // 外した病院は高知市（39201）の分だけ。exclude_city の無い古い JSON なら全部
+    `${Object.entries(state.info?.exclude || {}).filter(([id]) => !state.info.exclude_city || state.info.exclude_city[id] === "39201").map(([, x]) => `外した病院：${esc(x)}`).join("。")}</li>` +
     `<li>市の境界：${N03_CREDIT("の 2025 年 1 月 1 日時点")}</li>` +
     `<li>地図：国土地理院の地理院タイル（淡色地図）</li>` +
     `<li>地区ごとの人口：出典：政府統計の総合窓口（e-Stat）（https://www.e-stat.go.jp/）。「令和 2 年国勢調査 地域メッシュ統計（4 分の 1 地域メッシュ）」（総務省統計局）を加工して作成</li>` +
@@ -791,10 +816,13 @@ function creditsKuma() {
   return `<li>時刻表：${ymd(base.day)}（${esc(base.weekday_of_day)}）に走る便。${esc(base.weekday_rule.text)}。土日・祝日は入れていない。` +
     `日付で選べるのは、全部の事業者で走る便がこの日と同じ日（${NATION ? datesText(ds) : ds.map(mdw).join("・")}）だけ。` +
     (c ? (last ? `時刻表データの期限：いちばん早く切れるのは ${last} の版（${ymd(c.valid_until)} まで）。` : `時刻表データの期限：どの事業者も ${ymd(c.valid_until)} より後まで有効（日付は ${ymd(c.valid_until)} までで選ぶ）。`) : "") +
-    `事業者の時刻表との照合はしていない（時刻表データからの自動計算）。次の時刻表データを加工して作成</li>${feeds}` +
+    (ttChecked() ? `事業者の Web の時刻表と、無作為に選んだ ${ttChecked()[0]} 区間を照らした（2026 年 12 月 10 日。照らせた ${ttChecked()[1]} 区間で発の時刻がすべて同じ` +
+      (ttChecked()[0] > ttChecked()[1] ? `、${ttChecked()[0] - ttChecked()[1]} 区間は停留所の時刻が公表されていなかった` : "") + `）。それ以外は時刻表データからの自動計算。` :
+      `事業者の時刻表との照合はしていない（時刻表データからの自動計算）。`) + `次の時刻表データを加工して作成</li>${feeds}` +
     (c?.listing ? `<li>時刻表データの選び方：${link(c.listing.url, c.listing.name)}（${esc(c.listing.license)}）を加工して作成（${N}の家の側か病院の近くに停まる時刻表データを選んだ）</li>` : "") +
     (NATION ? `<li>時刻表データのそろい：「国土数値情報（バス停留所データ）」（国土交通省、${extLink(SRC.ksjP11)}、${extLink(SRC.ccby, "CC BY 4.0")}）の 2022 年を加工して作成（近くに時刻表データの停留所があるバス停の割合）</li>` : "") +
-    `<li>病院と受付時間：${NAVII_CREDIT()}。${N}の病院は、閉院などの照合をしていない</li>` +
+    `<li>病院と受付時間：${NAVII_CREDIT()}。` + (CLOSURE_CHECKED.has(closureCode()) ? `閉院などは、${CLOSURE_TEXT}と照らした` +
+      (state.closureEx ? (state.closureEx.length ? `。${state.closureEx.map((x) => `外した病院：${esc(x)}`).join("。")}` : "（外した病院は無い）") : "") : `${N}の病院は、閉院などの照合をしていない`) + `</li>` +
     `<li>市の境界：${N03_CREDIT(c ? `の ${link(c.boundary.url, c.boundary.name)}` : "")}${nw >= 2 ? `（${N}の ${nw} 区をまとめた外周）` : ""}</li>` +
     `<li>地図：国土地理院の地理院タイル（淡色地図）</li>` +
     `<li>住所：デジタル庁「アドレス・ベース・レジストリ」（${N}の町字とその代表点${lm("mt_town_all.csv.zip") ? `。町字は ${lm("mt_town_all.csv.zip")}、代表点は ${lm(posFile)} 更新のファイル` : ""}、${extLink(SRC.ccby, "CC BY 4.0")}／公共データ利用規約 第1.0版）を加工して作成。` +
@@ -1573,7 +1601,7 @@ async function fillBody(id) {
   html += pub;
   // 「出かける前に確かめて」は出したまま、時刻と地図の線の仕組みは畳む（11/25）
   const before = `出かける前に、時刻表と病院の受付時間（初診は受付の終わりが早いことがあります）を確かめてください。`;
-  if (KUMA) html += `<p class="small">時刻は時刻表データからの自動計算で、事業者の時刻表との照合はしていません。${before}</p>` +
+  if (KUMA) html += `<p class="small">${ttChecked() ? `時刻は時刻表データからの自動計算です（事業者の Web の時刻表と ${ttChecked()[0]} 区間を照らし、照らせた区間はすべて同じでした）。` : "時刻は時刻表データからの自動計算で、事業者の時刻表との照合はしていません。"}${before}</p>` +
     `<details class="more-opts"><summary>時刻と地図の線について</summary><p class="small">時刻は ${ymd(base.day)}（${esc(base.weekday_of_day)}）の時刻表データで計算しています（${esc(base.weekday_rule.text)}）。` +
     `地図の線（青が行き、紫が帰り）は、乗る区間を便が停まる停留所の順に直線で結んだものです（${esc(CITY_NAME)}は経路の形のデータを入れていません）。歩く所は点線です。</p></details>`;
   else html += `<p class="small">${before}</p>` +

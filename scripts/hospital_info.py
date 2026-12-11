@@ -9,6 +9,7 @@
             ambulance（救急車の受け入れ件数 2024 年度）, note（外来の特記事項）, caution（注意）}}
   ambulance_max  件数の帯の長さの基準（地図の病院の最大）
   exclude  地図から外した病院 {ナビイ ID: 理由}（scripts/excluded.py。画面の出典に理由を出す。h には入れない）
+  exclude_city  外した病院の市区町村コード {ナビイ ID: 5 桁}（scripts/excluded.py。理由をその市の画面の出典にだけ出す）
 区分は公表された事実だけ（指定・認定の有無）。出どころどうしで食い違うもの（data/work/.../hospital_sources.json の discrepancies）は、
 新しい方を使う：地域医療支援病院・特定機能病院は四国厚生支局（2026-11-01）。
 11/20 夜：転載に許可の要る出どころをやめた。紹介受診重点・災害拠点病院は高知県のページから医療情報ネットの
@@ -23,7 +24,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from excluded import EXCLUDE  # noqa: E402
+from excluded import EXCLUDE, EXCLUDE_CITY  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "data/work/20261209/hospital_sources.json"
@@ -72,7 +73,7 @@ def main() -> None:
     src = {s["key"]: {"name": s["name"], "operator": s["operator"], "url": s["url"], "as_of": s["as_of"]}
            for s in d["sources"] if s["key"] in USE}
     amax = max((x["ambulance"] or 0) for x in out.values())
-    OUT.write_text(json.dumps({"sources": src, "h": out, "ambulance_max": amax, "exclude": EXCLUDE},
+    OUT.write_text(json.dumps({"sources": src, "h": out, "ambulance_max": amax, "exclude": EXCLUDE, "exclude_city": EXCLUDE_CITY},
                               ensure_ascii=False, separators=(",", ":")))
     print(f"hospital_info.json：病院 {len(out)}・区分のある病院 {sum(1 for x in out.values() if x['tags'])}・"
           f"特別の料金 {sum(1 for x in out.values() if x['fee'])}・救急車の件数 {sum(1 for x in out.values() if x['ambulance'] is not None)}"
