@@ -87,6 +87,7 @@ select {
 }
 .samples { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-bottom: .8rem; font-size: .9rem; }
 .samples span { color: var(--ink-2); }
+.samples[hidden] { display: none; }   /* 見本の無い市区町村（12/10、app.js が hidden にする） */
 .samples button {
   border: 1px solid var(--line); border-radius: 999px; background: var(--page); color: var(--ink);
   padding: 0 .8rem; cursor: pointer;
@@ -312,7 +313,7 @@ body.view-area .quick { display: none; }
 .item .vlabel { color: var(--ink); font-weight: 600; }   /* 一覧の判定の言葉（11/23） */
 .map-cap { background: rgb(255 255 255 / .85); color: #222; padding: 2px 6px; border-radius: 4px; font-size: .8rem; }
 @media (prefers-color-scheme: dark) { .map-cap { background: rgb(20 20 20 / .85); color: #eee; } }
-/* 市の切り替えと、熊本市（試し）の注意（11/23、試し B）。熊本市では高知市だけのもの（地区ごと・冒頭の数字・見本の家）を出さない */
+/* 市の切り替えと、熊本市（試し）の注意（11/23、試し B）。熊本市では高知市だけのもの（地区ごと・冒頭の数字）を出さない。見本の家は app.js が見本のある市だけ出す（12/10） */
 .city { border: 1px solid var(--line); border-radius: 8px; padding: .3rem .8rem .5rem; margin: 0 0 .9rem; display: flex; flex-wrap: wrap; gap: 0 1.2rem; accent-color: var(--accent); }
 .city legend { font-size: .85rem; color: var(--ink-2); padding: 0 .3rem; }
 .city .city-trial { flex-basis: 100%; font-size: .8rem; color: var(--ink-2); margin-block-start: .3rem; }   /* 試しの市の見出し（11/24 夜）。名前の並びの前で行を替える */
@@ -324,8 +325,8 @@ body.view-area .quick { display: none; }
 .trial[hidden] { display: none; }
 .trial.plain { border-inline-start: 1px solid var(--line); padding-block: .35rem; }   /* 11/25 追記 12：名前を出す市は注意の色の帯を付けない（一部の層だけ帯を残す） */
 .trial.plain details { margin: 0; }
-body.city-kumamoto #view, body.city-kumamoto .samples, body.city-kumamoto #area, body.city-kumamoto #headline { display: none; }
-body.city-nation #view, body.city-nation .samples, body.city-nation #area, body.city-nation #headline { display: none; }
+body.city-kumamoto #view, body.city-kumamoto #area, body.city-kumamoto #headline { display: none; }
+body.city-nation #view, body.city-nation #area, body.city-nation #headline { display: none; }
 /* ほかの市区町村（試し）の一覧（11/23 夜）。3 つ目を選んだときか全国の束の画面のときだけ出す */
 .city .city-pick { flex-basis: 100%; font-weight: 600; cursor: default; }
 .city .city-pick[hidden] { display: none; }
