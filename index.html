@@ -3,175 +3,253 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="light">
 <title>バスで通える病院マップ</title>
 <meta name="description" content="高知市と、全国の一部の市区町村で、家から外来の受付に間に合うバスと、診察のあとの帰りのバスがある病院を地図で示します。">
+<!-- 地図の「乗り換えなしで往復」の印（marks.js）と同じ形 -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-11 -11 22 22'%3E%3Ccircle r='11' fill='%23fff'/%3E%3Ccircle r='9.4' fill='%230B7A4B'/%3E%3Ccircle r='4.6' fill='none' stroke='%23fff' stroke-width='2.4'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
-<div class="app">
-  <div id="map" class="map" aria-label="地図。家の場所を押すと選べます"></div>
-  <main class="panel">
-    <!-- 11/28 回 6（F1）：並びを 題→短い説明→市→探す→見本の家→結果の枠→冒頭の数字→地図に出すもの… に。説明は 1 文だけにし、市ごとの文は #trial に畳む -->
-    <!-- 11/28 回 7（R1）：説明の 1 文を短くした（スマホで探す欄の下の端が画面の外だった）。前の文は「家の場所を探すか地図で押すと、病院ごとに「外来の受付に間に合う行きのバス」と「診察のあとの帰りのバス」があるかを示します。」 -->
-    <header class="intro">
-      <h1>バスで通える病院マップ</h1>
-      <p id="intro-text"><strong>家の場所</strong>を決めると、病院ごとに、受付に間に合う行きと診察のあとの帰りのバスがあるかを示します。</p>
-    </header>
-
-    <fieldset class="city" id="city">
-      <legend>市</legend>
-      <label><input type="radio" name="city" value="kochi" checked> 高知市</label>
-      <!-- 名前を出す市（11/24 夜、決め事 追記 10）：全国の一覧でそろう層（そろい 80% 以上）の政令指定都市と都道府県庁所在地。北から。
-           並びと中身は tests/test_named_cities.py が全国の一覧（site/data/nation/index.json）と照らす。
-           11/25（追記 11）：そろう層の中核市は下の一覧の先頭の「主な市」に出す（app.js）。
-           11/25（追記 12、試しの表示をやめた）：見出しの行を外し、高知市と同じ並びに。照合なしは各市の出典と経路の欄に書く -->
-      <label><input type="radio" name="city" value="m06201"> 山形市</label>
-      <label><input type="radio" name="city" value="m23100"> 名古屋市</label>
-      <label><input type="radio" name="city" value="m24201"> 津市</label>
-      <label><input type="radio" name="city" value="m30201"> 和歌山市</label>
-      <label><input type="radio" name="city" value="m33100"> 岡山市</label>
-      <label><input type="radio" name="city" value="m34100"> 広島市</label>
-      <label><input type="radio" name="city" value="m36201"> 徳島市</label>
-      <label><input type="radio" name="city" value="m41201"> 佐賀市</label>
-      <label><input type="radio" name="city" value="kumamoto"> 熊本市</label>
-      <label><input type="radio" name="city" value="m44201"> 大分市</label>
-      <label><input type="radio" name="city" value="nation"> ほかの市区町村</label>
-      <label id="city-pick-l" class="city-pick" hidden>市区町村 <select id="city-pick"></select></label>
-    </fieldset>
-    <!-- 注意（一部の層・コミュニティバスのそろい半分未満・判定が無い市区町村）は畳まずに「市」のすぐ下。市のデータの説明は畳んで「地区ごと」の欄の下（#city-data、11/28 回 6・回 7 で移した） -->
-    <aside id="trial" class="trial" hidden aria-label="熊本市の表示について"></aside>
-
-    <search class="find" aria-labelledby="find-h">
-      <h2 id="find-h" class="visually-hidden">家の場所を探す</h2>
-      <form id="find">
-        <label for="q">家の場所を探す<span class="find-what">（住所・バス停・病院名）</span></label>
-        <div class="find-row">
-          <input type="search" id="q" name="q" required autocomplete="street-address" enterkeyhint="search"
-                 spellcheck="false" autocorrect="off" aria-describedby="find-help">
-          <button type="submit">探す</button>
-        </div>
-        <p id="find-status" class="small find-status" role="status" aria-live="polite"></p>
-        <ul id="found" class="found"></ul>
-        <!-- 例と「外に送らない」は出したまま（入力欄の aria-describedby はこの短い 1 文）。探し方の説明は畳む（11/25） -->
-        <p id="find-help" class="small">例：はりまや町1丁目5番1号、比島町2-3-1、はりまや橋。入力した文字は外に送りません。</p>
-        <details class="more-opts find-more"><summary>探し方のこつ</summary>
-          <p id="find-more" class="small">住所・バス停・病院の名前は、この画面の中のデータ（住所はデジタル庁のアドレス・ベース・レジストリ）で探します。番地の位置が無い区域（春野町・朝倉の甲乙丙など）では町名まで寄せるので、地図で家の場所を押してください。住所は全国の町名まで探せます。バスの判定ができるのは高知市と、熊本市など全国の一部の市区町村です（町名の候補に「判定あり」と出ます）。</p>
-        </details>
-      </form>
-      <button type="button" id="here" class="here">今いる場所を家にする</button>
-    </search>
-
-    <div class="samples" role="group" aria-label="見本の家" hidden>
-      <span>見本の家：</span>
-      <!-- ボタンは app.js が見本の件数から作る（12/10） -->
-    </div>
-
-    <p id="quick" class="quick" hidden role="status" aria-live="polite"></p>
-    <p id="headline" class="headline" hidden></p>
-
-    <fieldset class="view" id="view">
-      <legend>地図に出すもの</legend>
-      <label><input type="radio" name="view" value="hosp" checked> 病院ごと（家から通えるか）</label>
-      <label><input type="radio" name="view" value="area"> 地区ごと（通いやすさ）</label>
-    </fieldset>
-
-    <section id="area" class="area" hidden aria-labelledby="area-h">
-      <h2 id="area-h">地区ごとの通いやすさ</h2>
-      <p id="area-lead" class="area-lead" role="status" aria-live="polite"></p>
-      <fieldset class="area-l">
-        <legend>片道</legend>
-        <label><input type="radio" name="areaL" value="30" checked> 30 分以内</label>
-        <label><input type="radio" name="areaL" value="45"> 45 分以内</label>
-        <label><input type="radio" name="areaL" value="60"> 60 分以内</label>
+<!-- data-screen：start＝最初の画面、list＝家を決めた後の一覧、open＝病院を開いた画面、area＝地区ごと。並べ方は style.css が全部決める。
+     家を出る時刻を決めている間は data-t を付ける -->
+<body data-screen="start">
+<!-- 淡色地図の調子を変える式（陸を明るい灰、海と川を淡い青、文字を薄く）。style.css が地図のタイルに掛ける -->
+<svg class="defs" width="0" height="0" aria-hidden="true"><filter id="tone" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="0.747 0.099 -0.707 0 0.818 0.5 0.078 -0.469 0 0.856 0.253 0.056 -0.231 0 0.898 0 0 0 1 0"/><feComponentTransfer><feFuncR type="table" tableValues="0.749 0.749 0.749 0.749 0.749 0.749 0.749 0.749 0.8 0.9 1"/><feFuncG type="table" tableValues="0.824 0.824 0.824 0.824 0.824 0.824 0.824 0.824 0.824 0.9 1"/><feFuncB type="table" tableValues="0.902 0.902 0.902 0.902 0.902 0.902 0.902 0.902 0.902 0.902 1"/></feComponentTransfer></filter></svg>
+<main class="app">
+  <header class="bar">
+    <h1>バスで通える病院マップ</h1>
+    <!-- 市：選び欄の形にした開け閉め。中身は前と同じラジオと、2 つ目の選択（ほかの市区町村） -->
+    <details class="city-d" id="city-d">
+      <summary><span class="visually-hidden">市：</span><span id="city-name">高知市</span></summary>
+      <fieldset class="city" id="city">
+        <legend class="visually-hidden">市</legend>
+        <label><input type="radio" name="city" value="kochi" checked> 高知市</label>
+        <!-- 名前を出す市：全国の一覧でそろう層（そろい 80% 以上）の政令指定都市と都道府県庁所在地。北から。
+             並びと中身は tests/test_named_cities.py が全国の一覧（site/data/nation/index.json）と照らす。
+             そろう層の中核市は「ほかの市区町村」の一覧の先頭の「主な市」に出す（app.js） -->
+        <label><input type="radio" name="city" value="m06201"> 山形市</label>
+        <label><input type="radio" name="city" value="m23100"> 名古屋市</label>
+        <label><input type="radio" name="city" value="m24201"> 津市</label>
+        <label><input type="radio" name="city" value="m30201"> 和歌山市</label>
+        <label><input type="radio" name="city" value="m33100"> 岡山市</label>
+        <label><input type="radio" name="city" value="m34100"> 広島市</label>
+        <label><input type="radio" name="city" value="m36201"> 徳島市</label>
+        <label><input type="radio" name="city" value="m41201"> 佐賀市</label>
+        <label><input type="radio" name="city" value="kumamoto"> 熊本市</label>
+        <label><input type="radio" name="city" value="m44201"> 大分市</label>
+        <label><input type="radio" name="city" value="nation"> ほかの市区町村</label>
+        <label id="city-pick-l" class="city-pick" hidden>市区町村 <select id="city-pick"></select></label>
       </fieldset>
-      <ul id="area-legend" class="area-legend"></ul>
-      <p id="area-note" class="small"></p>
-      <p><button type="button" id="area-csv" class="area-csv">地区ごとの数を CSV で保存</button></p>
-    </section>
-
-    <!-- 市のデータの説明（畳み）は、11/28 回 7（R2）で見本の家の下からここへ。PC の最初の画面に冒頭の数字と「地図に出すもの」を入れるため -->
-    <aside id="city-data" class="trial plain" aria-label="高知市の時刻表データ"><details class="more-opts"><summary>高知市の時刻表データについて</summary>
-      <p>この画面は高知市で、路線バスと路面電車の時刻表データ（GTFS）に載っている便で計算しています。上の「市」で、名古屋市・広島市・熊本市など、全国の一部の市区町村に切り替えられます。</p>
-      <p>地区ごとの表示・冒頭の数字・見本の家・病院の公表情報・乗る回数ごとの便の一覧は、今は高知市だけです。</p></details></aside>
-
+    </details>
+    <div class="hb-row">
+      <p id="home-line" class="home-line" hidden></p>
+      <!-- スマホだけ。押すと曜日と診療科の選択が開く（aria-expanded を替えると style.css が出し入れする） -->
+      <button type="button" id="when-open" class="btn when-open" aria-expanded="false" aria-controls="when-sel">日・診療科</button>
+    </div>
     <form class="controls" id="controls">
-      <label>日
-        <select id="day"></select>
-      </label>
-      <label>家を出る時刻
+      <div class="sel" id="when-sel">
+        <label><span class="lb">日</span><select id="day"></select></label>
+        <label><span class="lb">診療科</span><select id="dept"></select></label>
+      </div>
+      <div class="clock">
+        <label for="time">家を出る時刻</label>
         <input type="time" id="time" step="60">
-      </label>
-      <button type="button" id="now-btn" class="now-btn">今にする</button>
-      <label>診療科
-        <select id="dept"></select>
-      </label>
+        <button type="button" id="now-btn" class="btn">今にする</button>
+        <button type="button" class="link notime" data-notime>時刻を決めない</button>
+      </div>
     </form>
+    <!-- 見えているのは、いま選んでいないほうだけ（選んでいるほうは読み上げ用に残す） -->
+    <fieldset class="view" id="view">
+      <legend class="visually-hidden">地図に出すもの</legend>
+      <label><input type="radio" name="view" value="hosp" checked><span>病院ごと<span class="pc">に見る</span></span></label>
+      <label><input type="radio" name="view" value="area"><span>地区ごと<span class="pc">に見る</span></span></label>
+    </fieldset>
+  </header>
 
-    <p id="when" class="when" role="status" aria-live="polite"></p>
-    <p id="home" class="home" role="status" aria-live="polite">データを読み込んでいます…</p>
+  <!-- 知らせの帯：一部だけの市（#trial）・仮の家（#near-note）・出る時刻を勧める見本の家（#late-note）・「今にする」の断り（#when）。空の行は出ない -->
+  <div class="notice" id="notice" role="status">
+    <aside id="trial" class="trial" hidden aria-label="時刻表データについて"></aside>
+    <p id="near-note" hidden></p>
+    <p id="late-note" hidden></p>
+    <p id="when"></p>
+  </div>
 
-    <section class="legend" aria-labelledby="legend-h">
+  <p id="intro-text" class="intro"><strong>家の場所</strong>を決めると、病院ごとに、受付に間に合う行きと診察のあとの帰りのバスがあるかを示します。</p>
+
+  <search class="find" aria-label="家の場所を探す">
+    <form id="find">
+      <div class="find-l">
+        <label for="q">家の場所を探す<span class="find-what">（住所・バス停・病院名）</span></label>
+        <p id="find-help">入力した文字は外に送りません</p>
+      </div>
+      <div class="find-row">
+        <input type="search" id="q" name="q" required autocomplete="street-address" enterkeyhint="search"
+               spellcheck="false" autocorrect="off" aria-describedby="find-help" placeholder="例：はりまや町1丁目5番1号">
+        <button type="submit" class="btn main">探す</button>
+      </div>
+      <p id="find-status" class="find-status" role="status"></p>
+      <ul id="found" class="found"></ul>
+    </form>
+    <div class="here-row">
+      <button type="button" id="here" class="btn">今いる場所を家にする</button>
+      <p class="s-hint"><span class="pc">地図の黒い家は見本です。</span><span class="sp">黒い家は見本。</span><span>押すと試せます。</span></p>
+      <p class="s-hint small"><span class="pc">便の数と目盛りは、家の近くを 1 日に出るバスと路面電車</span><span class="sp">便の数は、家の近くを出るバスと電車</span></p>
+    </div>
+  </search>
+
+  <!-- 見本の家：地図の上のボタン。中身と場所は app.js が入れる -->
+  <div class="samples" role="group" aria-label="見本の家" hidden></div>
+
+  <div class="facts">
+    <p>全国 495 市区町村の 2,378 院を調べられます<span class="nw">（うち 280 市区町村は時刻表が一部だけ）</span></p>
+    <p id="headline" class="headline" hidden></p>
+  </div>
+
+  <section class="sample" id="sample" aria-labelledby="sample-h" hidden>
+    <div class="sample-t"><h2 id="sample-h"></h2><button type="button" id="sample-open" class="link"><span>この見本を開く</span></button></div>
+    <div id="sample-body"></div>
+  </section>
+
+  <!-- 家の場所についての答え（読み込み中・市の外・近くに停留所が無い） -->
+  <div id="home" class="home busy" role="status">データを読み込んでいます…</div>
+
+  <section class="open" id="open" aria-labelledby="open-h">
+    <div class="op-head">
+      <div class="op-name"><h2 id="open-h" tabindex="-1"></h2><button type="button" class="link thin" data-hinfo>病院の情報</button></div>
+      <div class="op-v"><p id="open-v" class="verdict"></p><button type="button" class="link notime" data-notime>時刻を決めない</button><button type="button" class="link sp" data-tolist>一覧に戻る</button></div>
+      <div id="open-note" class="op-note"></div>
+    </div>
+    <div id="rides" class="rides"></div>
+    <div class="before-row"><p><span class="nw">出かける前に、</span><span class="nw">受付時間と時刻表を確かめてください。</span><span class="nw">初診は受付の終わりが早いことがあります。</span></p><button type="button" class="link" data-about>入っていないもの・前提・出典</button></div>
+  </section>
+
+  <!-- 1 日の図（病院を開いた画面と、最初の画面の見本） -->
+  <div id="day-chart" class="day-chart"></div>
+  <!-- 家を出る時刻のつまみ。家の線の上に重ねる。値は分、いちばん左の --lm 分は「決めない」 -->
+  <input type="range" id="leave" class="leave" min="325" max="1320" step="5" value="325" aria-label="家を出る時刻" aria-valuetext="決めない（一日のうちで見る）">
+  <!-- 一覧の画面の下の段：時刻の目盛りと、その時刻に出て往復できる院の数 -->
+  <div id="axis" class="axis"></div>
+
+  <div class="lower" id="lower">
+    <section class="hosp" aria-labelledby="list-h">
+      <div class="hosp-h"><h2 id="list-h">病院</h2><button type="button" class="link notime" data-notime>時刻を決めない</button><button type="button" class="link to-list" data-tolist>一覧に戻る</button></div>
+      <p id="list-lead" class="list-lead"></p>
+      <p id="summary" class="visually-hidden"></p>
+      <p id="quick" class="visually-hidden" role="status"></p>
+      <div class="list-box" id="list-box">
+        <div id="list" class="list"></div>
+        <div id="list-foot" class="list-foot"></div>
+        <div id="list-note" class="list-note" hidden></div>
+        <button type="button" class="btn back-big" id="back-big" data-tolist>一覧に戻る</button>
+        <p class="before">出かける前に、<span class="nw">受付時間と時刻表を確かめてください。</span><span class="nw">初診は受付の終わりが早いことがあります。</span></p>
+      </div>
+    </section>
+    <section class="legend" aria-label="印の見方">
+      <h2 id="legend-n"></h2>
+      <ul id="legend-list"></ul>
+      <p class="netleg" id="netleg" hidden><svg width="94" height="18" viewBox="0 0 94 18" aria-hidden="true"><path d="M4 9H21" stroke="#B4C2D6" stroke-width="1.4"/><path d="M21 9H38" stroke="#97ABC8" stroke-width="2"/><path d="M38 9H55" stroke="#7390B8" stroke-width="3"/><path d="M55 9H72" stroke="#4A6FA3" stroke-width="4.6"/><path d="M72 9H89" stroke="#1F4A86" stroke-width="7"/></svg>太い道ほどバスが多い</p>
+    </section>
+    <button type="button" class="link about-b" data-about>入っていないもの・前提・出典</button>
+    <p class="src" id="src"></p>
+  </div>
+  <p class="src src-map"><a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a>（淡色地図）を加工して作成</p>
+
+  <p class="area-net" id="area-net" hidden><svg width="40" height="18" viewBox="0 0 40 18" aria-hidden="true"><path fill="#7D91B2" d="M0 0h40v18H0z"/><path d="M0 9h40" stroke="#fff" stroke-width="3"/></svg>バスと路面電車の通る道</p>
+
+  <section id="area" class="area" aria-labelledby="area-h">
+    <div class="area-a">
+      <h2 id="area-h">地区ごとの通いやすさ</h2>
+      <p id="area-lead" class="area-lead" role="status"></p>
+    </div>
+    <div class="area-b">
+      <fieldset class="area-l">
+        <legend>片道の時間<span>右の数は、1 院も無い地区に住む 65 歳以上の割合</span></legend>
+        <label><input type="radio" name="areaL" value="30" checked><b>30 分以内</b><span data-zero="30"></span></label>
+        <label><input type="radio" name="areaL" value="45"><b>45 分以内</b><span data-zero="45"></span></label>
+        <label><input type="radio" name="areaL" value="60"><b>60 分以内</b><span data-zero="60"></span></label>
+      </fieldset>
+      <p id="area-more"></p>
+      <div class="area-th" aria-hidden="true"><span>着ける病院の数</span><span>65 歳以上のうち</span><span>人口のうち</span></div>
+      <ul id="area-legend" class="area-legend"></ul>
+      <p class="small">塗っていない所は、人口の無い地区。地区を押すと数が出ます。</p>
+      <p>水曜に内科の受付がある 56 院のうち、午前の受付に間に合う病院を数えました。歩いて行ける病院も入っています。帰りの便は数に入れていません。JR、市の乗合タクシー（予約制）、病院の送迎バスは入っていません。</p>
+      <p class="area-btn"><button type="button" id="area-csv" class="btn">地区ごとの数を CSV で保存</button><button type="button" class="link" data-about>入っていないもの・前提・出典</button></p>
+      <details class="more-opts"><summary>数え方</summary><p id="area-note" class="small"></p></details>
+      <p class="src">人口：「令和 2 年国勢調査 地域メッシュ統計」（総務省統計局、e-Stat）を加工して作成<br>市の境：「国土数値情報（行政区域データ）」（国土交通省）を加工して作成<br><span id="area-src"></span></p>
+    </div>
+  </section>
+
+  <!-- 地図は読み上げとキー操作の順でいちばん後ろ（病院には一覧の行から届く）。見える場所は style.css が決める -->
+  <div id="map" class="map" aria-label="地図。家の場所を押すと選べます"></div>
+  <!-- 地図の家と病院の印から、図の 2 本の線までをつなぐ線。地図と図の上に重ねる。座標は .app の左上から -->
+  <svg id="ties" class="ties" aria-hidden="true"></svg>
+</main>
+
+<dialog id="hinfo" aria-labelledby="hinfo-h">
+  <form method="dialog"><h2 id="hinfo-h"></h2><button class="btn">閉じる</button></form>
+  <div id="hinfo-body"></div>
+</dialog>
+
+<dialog id="about" aria-labelledby="about-h">
+  <form method="dialog"><h2 id="about-h">入っていないもの・前提・出典</h2><button class="btn">閉じる</button></form>
+  <footer class="notes">
+      <h3>この地図の前提</h3>
+        <details open>
+          <summary>計算に入っていないもの</summary>
+          <p id="not-in-text">JR 土讃線、土佐くろしお鉄道（ごめん・なはり線）、市の乗合タクシー（予約して乗る地区）、病院の送迎バス、タクシーは入っていません。これらが使える地区では、実際に通える病院はもっと多いことがあります。「行けない」「片道だけ」は、<strong>時刻表データに載っている便では</strong>という意味です。運賃、土日の便と土曜の外来、診療所（医院・クリニック）も入れていません。診療所は高知市だけで 200 を超え、受付時間の確かめ方を病院と同じにできていないためです。</p>
+        </details>
+        <details>
+          <summary>仮に置いた数字【仮】</summary>
+          <ul id="assumptions"></ul>
+        </details>
+        <details>
+          <summary>判定の決め方</summary>
+          <ul>
+            <li>行き：その日の始発から出て病院に最も早く着く時刻が、受付の終わりより前なら「行ける」。受付に並べるのは、着く時刻と受付の始まりの遅い方。</li>
+            <li>家を出る時刻を入れたとき（「今にする」も同じ）：その時刻に家を出て病院に最も早く着く時刻で、行きを決めます。帰りは時刻を入れないときと同じです。受付の終わりがその時刻より前の枠は「受付は終わり」です。停留所の近くを仮の家にしたときは、入れた時刻は停留所の近くを出る時刻で、「今にする」は、そこまで歩く分を足します。</li>
+            <li>帰り：病院を出て、その日のうちに家の近くの停留所に着ける最後の便。</li>
+            <li>「乗り換えなしで往復」と「乗り換えれば往復」の分け方：行きも帰りも 1 本だけ乗る（乗り換えない）便だけで、受付に間に合い 3 時間いても帰れるなら「乗り換えなしで往復」。乗り換えを含めればそうなるなら「乗り換えれば往復」。降りてから病院や家まで歩くのは乗り換えに数えません。</li>
+            <li>受付の枠が 1 日に 2 つ以上あるときは、最もよい枠で決めます（枠ごとの判定は「病院の情報」に出ます）。</li>
+            <li>時刻を入れないときの「〜までに家を出る」は、受付の終わりに間に合う最も遅い便に乗るときの時刻です。早く着きたいときは、もっと前の便に乗ってください。</li>
+            <li>時刻を入れたときは、その時刻に家を出て、病院に最も早く着く便を示します。「病院の情報」の乗り方の手順にある「家を 〜 に出る」は、その便に間に合う最も遅い時刻です。</li>
+            <li>画面に出す道のりは、乗る回数 3 回（乗り換え 2 回）までです。</li>
+          </ul>
+        </details>
+        <details>
+          <summary>受付時間のデータについて</summary>
+          <p id="hours-text">受付時間は、医療情報ネット（ナビイ）のオープンデータ（2026 年 6 月 1 日時点）です。病院が報告したままの値で、古いものや誤りを含むことがあります。受付が 0:00〜0:00 のような枠は使っていません。病院 20 院を選んで公式サイトと照らしたところ、公式サイトに受付の時刻が書いてあった 12 院のうち 11 院で受付の終わりが同じでした（2026 年 11 月）。ただし、<strong>初めてかかるとき（初診）は受付の終わりが早い病院があります。</strong><strong>出かける前に、病院に受付時間を確かめてください。</strong></p>
+        </details>
+        <details>
+          <summary>出典</summary>
+          <ul id="credits"></ul>
+        </details>
       <details id="legend-d">
         <summary id="legend-h">印の見方</summary>
-      <ul>
-        <li><span class="badge v-0" aria-hidden="true">◎</span><span><b>乗り換えなしで往復</b>　行きも帰りも 1 本のバス（電車）で、受付のあと 3 時間いても帰れる</span></li>
-        <li><span class="badge v-0t" aria-hidden="true">乗換</span><span><b>乗り換えれば往復</b>　行きか帰りに乗り換えが要るが、受付のあと 3 時間いても帰れる</span></li>
-        <li><span class="badge v-1" aria-hidden="true">○</span><span><b>滞在が短ければ</b>　1 時間なら帰れるが、3 時間いると帰れない</span></li>
-        <li><span class="badge v-2" aria-hidden="true">△</span><span><b>片道だけ</b>　受付には間に合うが、診察のあとに帰るバスがない</span></li>
-        <li><span class="badge v-3" aria-hidden="true">×</span><span><b>行けない</b>　受付の終わりまでに着くバスがない</span></li>
-        <li><span class="badge v-walk" aria-hidden="true">歩</span><span><b>歩いて行ける</b>　家から 500m 以内</span></li>
-        <li><span class="badge v-far" aria-hidden="true">―</span><span><b>病院の近くに停留所なし</b>　病院から 500m 以内にバス停・電停がない</span></li>
-        <li><span class="badge v-none" aria-hidden="true">終</span><span><b>受付は終わり</b>　家を出る時刻には、その日の受付が終わっている</span></li>
-        <li><span class="badge v-none" aria-hidden="true"></span><span><b>受付時間の情報なし</b>　選んだ曜日・診療科の外来受付の情報がない</span></li>
-        <li id="legend-nopos" hidden><span class="badge v-nopos" aria-hidden="true">―</span><span><b>位置の情報なし</b>　医療情報ネットに病院の位置が無いため判定していない（地図に印を置かない）</span></li>
-      </ul>
-      </details>
-    </section>
-
-    <section aria-labelledby="list-h">
-      <h2 id="list-h">病院 <span id="summary" class="summary"></span></h2>
-      <!-- 家の場所の 1 行（11/28 回 7 の R5、住民役「一覧へ飛ぶと、どこを家にしたかが見えない」）。一覧の注意は 1 文を出し、残りは畳む（R4。中に <details> を置くので div） -->
-      <p id="home-line" class="home-line" hidden></p>
-      <div id="list-note" class="small list-note" hidden></div>
-      <div id="list" class="list"></div>
-    </section>
-
-    <footer class="notes">
-      <h2>この地図の前提</h2>
-      <details open>
-        <summary>計算に入っていないもの</summary>
-        <p id="not-in-text">JR 土讃線、市の乗合タクシー（予約して乗る地区）、病院の送迎バス、タクシーは入っていません。これらが使える地区では、実際に通える病院はもっと多いことがあります。「行けない」「片道だけ」は、<strong>時刻表データに載っている便では</strong>という意味です。運賃、土日の便と土曜の外来、診療所（医院・クリニック）も入れていません。診療所は高知市だけで 200 を超え、受付時間の確かめ方を病院と同じにできていないためです。</p>
-      </details>
-      <details>
-        <summary>仮に置いた数字【仮】</summary>
-        <ul id="assumptions"></ul>
-      </details>
-      <details>
-        <summary>判定の決め方</summary>
-        <ul>
-          <li>行き：その日の始発から出て病院に最も早く着く時刻が、受付の終わりより前なら「行ける」。受付に並べるのは、着く時刻と受付の始まりの遅い方。</li>
-          <li>家を出る時刻を入れたとき（「今にする」も同じ）：その時刻に家を出て病院に最も早く着く時刻で、行きを決めます。帰りは時刻を入れないときと同じです。受付の終わりがその時刻より前の枠は「受付は終わり」です。</li>
-          <li>帰り：病院を出て、その日のうちに家の近くの停留所に着ける最後の便。</li>
-          <li>◎ と「乗換」の分け方：行きも帰りも 1 本だけ乗る（乗り換えない）便だけで、受付に間に合い 3 時間いても帰れるなら ◎。乗り換えを含めればそうなるなら「乗換」。降りてから病院や家まで歩くのは乗り換えに数えません。</li>
-          <li>受付の枠が 1 日に 2 つ以上あるときは、最もよい枠で決めます（枠ごとの判定は病院を開くと出ます）。</li>
-          <li>時刻を入れないときの「家を〜までに出る」は、受付の終わりに間に合う最も遅い便に乗るときの時刻です。早く着きたいときは、もっと前の便に乗ってください。</li>
-          <li>時刻を入れたときの「家を〜に出る」は、最も早く着く便に間に合う、家を出る最も遅い時刻です（それより前に出ても、着くのは同じ時刻です）。</li>
-          <li>画面に出す道のりは、乗る回数 3 回（乗り換え 2 回）までです。</li>
+        <ul class="kinds">
+          <li><span class="badge v-0" data-kind="乗り換えなしで往復" aria-hidden="true"></span><span><b>乗り換えなしで往復</b>　行きも帰りも 1 本のバス（電車）で、受付のあと 3 時間いても帰れる</span></li>
+          <li><span class="badge v-0t" data-kind="乗り換えれば往復" aria-hidden="true"></span><span><b>乗り換えれば往復</b>　行きか帰りに乗り換えが要るが、受付のあと 3 時間いても帰れる</span></li>
+          <li><span class="badge v-1" data-kind="滞在が短ければ" aria-hidden="true"></span><span><b>滞在が短ければ</b>　1 時間なら帰れるが、3 時間いると帰れない</span></li>
+          <li><span class="badge v-2" data-kind="片道だけ" aria-hidden="true"></span><span><b>片道だけ</b>　受付には間に合うが、診察のあとに帰るバスがない</span></li>
+          <li><span class="badge v-3" data-kind="行けない" aria-hidden="true"></span><span><b>行けない</b>　受付の終わりまでに着くバスがない</span></li>
+          <li><span class="badge v-walk" data-kind="歩いて行ける" aria-hidden="true"></span><span><b>歩いて行ける</b>　家から 500m 以内</span></li>
+          <li><span class="badge v-far" data-kind="停留所が遠い" aria-hidden="true"></span><span><b>病院の近くに停留所なし</b>　病院から 500m 以内にバス停・電停がない</span></li>
+          <li><span class="badge v-none" data-kind="受付は終わり" aria-hidden="true"></span><span><b>受付は終わり</b>　家を出る時刻には、その日の受付が終わっている</span></li>
+          <li><span class="badge v-none" data-kind="受付なし" aria-hidden="true"></span><span><b>受付時間の情報なし</b>　選んだ曜日・診療科の外来受付の情報がない</span></li>
+          <li id="legend-nopos" hidden><span class="badge v-nopos" data-kind="位置の情報なし" aria-hidden="true"></span><span><b>位置の情報なし</b>　医療情報ネットに病院の位置が無いため判定していない（地図に印を置かない）</span></li>
         </ul>
       </details>
       <details>
-        <summary>受付時間のデータについて</summary>
-        <p id="hours-text">受付時間は、医療情報ネット（ナビイ）のオープンデータ（2026 年 6 月 1 日時点）です。病院が報告したままの値で、古いものや誤りを含むことがあります。受付が 0:00〜0:00 のような枠は使っていません。病院 20 院を選んで公式サイトと照らしたところ、公式サイトに受付の時刻が書いてあった 12 院のうち 11 院で受付の終わりが同じでした（2026 年 11 月）。ただし、<strong>初めてかかるとき（初診）は受付の終わりが早い病院があります。</strong><strong>出かける前に、病院に受付時間を確かめてください。</strong></p>
+        <summary>探し方のこつ</summary>
+        <p class="small">例：はりまや町1丁目5番1号、比島町2-3-1、はりまや橋。</p>
+        <p id="find-more" class="small">住所・バス停・病院の名前は、この画面の中のデータ（住所はデジタル庁のアドレス・ベース・レジストリ）で探します。番地の位置が無い区域（春野町・朝倉の甲乙丙など）では町名まで寄せるので、地図で家の場所を押してください。住所は全国の町名まで探せます。バスの判定ができるのは高知市と、熊本市など全国の一部の市区町村です（町名の候補に「判定あり」と出ます）。</p>
       </details>
-      <details>
-        <summary>出典</summary>
-        <ul id="credits"></ul>
-      </details>
-    </footer>
-  </main>
-</div>
+  </footer>
+  <aside id="city-data" class="notes" aria-label="高知市の時刻表データ"><details class="more-opts"><summary>高知市の時刻表データについて</summary>
+    <p>この画面は高知市で、路線バスと路面電車の時刻表データ（GTFS）に載っている便で計算しています。上の「市」で、名古屋市・広島市・熊本市など、全国の一部の市区町村に切り替えられます。</p>
+      <p>地区ごとの表示・冒頭の数字・病院の公表情報・乗る回数ごとの便の一覧は、今は高知市だけです。</p></details></aside>
+</dialog>
+
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script type="module" src="app.js"></script>
 </body>

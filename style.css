@@ -1,381 +1,808 @@
+/* 並べ方：<body data-screen> の 4 つの形（start・list・open・area）を、.app の格子の置き場所だけで替える。HTML の順は変えない。
+   幅 1200px 以上は左が地図・右が 728px の 2 列、1200px 未満は縦に 1 列。図の軸は PC が右の列の左から 24px・幅 640px、縦の並びが左 48px・右 22px */
 :root {
-  color-scheme: light dark;
-  --page: #f9f9f7;
-  --surface: #fcfcfb;
-  --ink: #0b0b0b;
-  --ink-2: #52514e;
-  --muted: #5f5e5a;
-  --line: #e1e0d9;
-  --ring: #ffffff;
-  --accent: #1f5fbf;
-  --home: #1f5fbf;
-  /* 状態の色（dataviz の status。色だけに頼らず、記号と文字を必ず添える） */
-  --good: #0ca30c;
-  --warn: #fab219;
-  --serious: #ec835a;
-  --critical: #d03b3b;
-  --neutral: #898781;
-  /* 「乗り換えれば往復」：good の薄い塗り＋good の輪、記号は濃い緑（記号 on 塗り 6.4:1・輪 on 面 3.3:1、dataviz の contrast で測った） */
-  --good-soft: #dcf2dc;
-  --good-ink: #006300;
-  --target-size: 32px;
-  font-family: system-ui, -apple-system, "Hiragino Sans", "Segoe UI", sans-serif;
-  font-size: 17px;
-  line-height: 1.6;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --page: #0d0d0d;
-    --surface: #1a1a19;
-    --ink: #f0efec;
-    --ink-2: #c3c2b7;
-    --muted: #a9a89f;
-    --line: #2c2c2a;
-    --ring: #1a1a19;
-    --accent: #8fb8ff;
-    --home: #8fb8ff;
-    --good-soft: #123a12;   /* 記号 on 塗り 8.5:1・輪 on 面 5.2:1 */
-    --good-ink: #9be39b;
-  }
-}
-@media (pointer: coarse) {
-  :root { --target-size: 44px; font-size: 18px; }
+  color-scheme: light;   /* 地図も図も白い地で描くので、暗い設定でも明るい 1 通り */
+  --navy: #14305c;       /* 題と主なボタン */
+  --ink: #121c2b;
+  --sub: #4a5666;        /* 補足（白との比 7.4:1） */
+  --line: #d5dbe3;
+  --edge: #8c98a8;       /* 押す物・入力欄の縁 */
+  --go: #1660c4;         /* 行きだけに使う */
+  --back: #c2410c;       /* 帰りだけに使う */
+  --ok: #0b7a4b;         /* 往復できるだけに使う */
+  --band: #e9eef5;       /* 知らせの帯と、ほかの受付の帯 */
+  --mute: #7a879b;
+  --below: 80px;         /* 図の家の線から、図の入れ物の下の端まで */
+  --up: 50px;            /* 「病院を出る」の行の高さ。受付の文字に掛かって高くなるときは app.js が替える */
+  --ax: 24px;            /* 軸の左の端（列の左から）と、軸の幅 */
+  --axw: 640px;
+  font-family: "Hiragino Sans", "BIZ UDPGothic", "Noto Sans JP", system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; }
-body { background: var(--page); color: var(--ink); overflow-wrap: anywhere; }
-a { color: var(--accent); }
-h1, h2 { text-wrap: balance; }
+body { background: #fff; color: var(--ink); overflow-wrap: anywhere; }
+h1, h2, h3, p, ul, fieldset { margin: 0; padding: 0; }
+ul { list-style: none; }
+fieldset { border: 0; min-inline-size: 0; }
+h1, h2 { text-wrap: balance; word-break: auto-phrase; }
 p, li { text-wrap: pretty; }
-.visually-hidden {
-  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
-}
+.intro, .home, .facts, .key, .op-note, .area p { word-break: auto-phrase; }
+a, .link { color: var(--navy); text-underline-offset: 3px; }
+:focus-visible { outline: 3px solid var(--navy); outline-offset: 2px; }
+/* 地図の枠は、タイルに隠れないように上に重ねる。押して動かした後（.pressed）は出さず、キー操作のときだけ出す */
+#map:focus-visible { outline: none; }
+#map:focus-visible:not(.pressed)::after { content: ""; position: absolute; inset: 0; z-index: 1100; border: 3px solid var(--navy); pointer-events: none; }
+.visually-hidden { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.defs { position: absolute; }
+.nw, #open-h .np { display: inline-block; }   /* 句の切れ目でだけ折る */
+.small { font-size: 14px; color: var(--sub); }
+b { font-weight: 700; }
+b.go { color: var(--go); }
+b.back { color: var(--back); }
+b.ok { color: var(--ok); white-space: nowrap; }
+/* 判定の印（marks.js の SVG を包む）。大きさはここと、使う所で決める */
+.mk { flex: none; display: block; inline-size: 22px; }
+.mk svg { display: block; inline-size: 100%; block-size: auto; }
+.notice .mk, .sample .mk { inline-size: 24px; }
+.op-v .mk { inline-size: 26px; }
+.list-box .mk { inline-size: 20px; }
 
-.app {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(360px, 460px);
-  height: 100dvh;
+/* ---------- 押す物 ---------- */
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+.btn, select, input[type="time"], input[type="search"] {
+  min-block-size: 44px; border: 1px solid var(--edge); border-radius: 4px; background: #fff; font-weight: 700;
 }
-.map { min-height: 0; background: var(--surface); }
-.panel {
-  overflow-y: auto;
-  background: var(--surface);
-  border-left: 1px solid var(--line);
-  padding: 1rem 1.1rem max(1.5rem, env(safe-area-inset-bottom, 0px));
-  scrollbar-width: thin;
+.btn { padding: 0 12px; white-space: nowrap; }
+.btn:hover, select:hover { background: #f4f6f9; }
+.btn.main { background: var(--navy); border-color: var(--navy); color: #fff; }
+.btn.main:hover { background: #0d2345; }
+.btn:disabled { opacity: .6; cursor: progress; }
+.link, .link-btn {
+  min-block-size: 44px; border: 0; background: none; padding: 0; font-weight: 700; color: var(--navy);
+  text-decoration: underline 1px; text-underline-offset: 3px; white-space: nowrap;
 }
-@media (max-width: 860px) {
-  .app { grid-template-columns: 1fr; height: auto; }
-  .map { height: 40dvh; }   /* 11/28 回 6（G1）：52dvh では探す欄が開いた画面の 2 画面下だった */
-  .panel { border-left: 0; border-top: 1px solid var(--line); overflow: visible; }
-}
+.link.thin { font-weight: 400; }
+.link:hover, .link-btn:hover { text-decoration-thickness: 2px; }
+select { padding: 0 6px; field-sizing: content; max-inline-size: 118px; text-overflow: ellipsis; }
+#day { max-inline-size: 144px; }
+input[type="time"] { inline-size: 104px; padding: 0 6px; font-weight: 400; }
+body[data-t] input[type="time"] { border: 2px solid var(--ink); font-weight: 700; }
+.notime { display: none; }
 
-.intro h1 { font-size: 1.3rem; margin: 0 0 .4rem; line-height: 1.35; }
-.intro p { margin: 0 0 .8rem; color: var(--ink-2); font-size: .95rem; }
-.tag {
-  font-size: .75rem; font-weight: 600; vertical-align: middle; color: var(--ink-2);
-  border: 1px solid var(--line); border-radius: 4px; padding: 0 .35em;
+/* ---------- 見出しの帯 ---------- */
+.app { position: relative; isolation: isolate; display: grid; overflow-x: clip; }
+.bar { grid-area: bar; z-index: 6; }
+h1 { color: var(--navy); white-space: nowrap; }
+.city-d { position: relative; z-index: 7; }
+.city-d > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px; block-size: 100%; min-block-size: 44px; padding: 0 9px 0 10px;
+  border: 1px solid var(--edge); border-radius: 4px; background: #fff; font-weight: 700; cursor: pointer; list-style: none;
 }
+.city-d > summary::-webkit-details-marker { display: none; }
+.city-d > summary::after {
+  content: ""; flex: none; inline-size: 7px; block-size: 7px; margin-block-start: -4px; border: solid currentColor; border-width: 0 2px 2px 0; rotate: 45deg;
+}
+.city-d > summary:hover { background: #f4f6f9; }
+/* 市の欄の幅。--city-n＝名前の字数（app.js）。6 字を超える名前は「…」で切る */
+.app { --city: calc(min(var(--city-n, 3), 6) * 16px + 38px); }
+#city-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.city {
+  position: absolute; inset-block-start: calc(100% + 4px); inset-inline-start: 0; inline-size: 300px; max-inline-size: calc(100vw - 32px); padding: 6px 12px;
+  display: grid; grid-template-columns: 1fr 1fr; column-gap: 12px; border: 2px solid var(--ink); border-radius: 4px; background: #fff; accent-color: var(--navy);
+}
+.city label { display: flex; align-items: center; gap: 8px; min-block-size: 44px; cursor: pointer; }
+.city label:has([value="nation"]), .city .city-pick { grid-column: 1 / -1; }
+.city input, .area-l input { inline-size: 18px; block-size: 18px; margin: 0; flex: none; }
+.city .city-pick { flex-wrap: wrap; gap: 0 8px; padding-block-end: 8px; }
+.city-pick select { flex: 1 1 160px; inline-size: 160px; min-inline-size: 0; max-inline-size: none; field-sizing: fixed; }
+.home-line {
+  display: flex; align-items: center; min-inline-size: 0; block-size: 44px; border: 1px solid var(--edge); border-radius: 4px; background: #fff;
+  padding-inline-start: 12px; white-space: nowrap;
+}
+.home-line b { flex: 1; min-inline-size: 0; margin-inline-start: 12px; overflow: hidden; text-overflow: ellipsis; }
+.home-line button { flex: none; block-size: 44px; border: 0; background: none; padding: 0 13px; font-weight: 700; color: var(--navy); }
+.sel, .clock { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.sel label { display: flex; align-items: center; gap: 8px; }
+.view { position: relative; }
+.view label { display: block; line-height: 44px; font-weight: 700; color: var(--navy); white-space: nowrap; cursor: pointer; text-decoration: underline 1px; text-underline-offset: 3px; }
+.view label:hover { text-decoration-thickness: 2px; }
+.view input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; pointer-events: none; }
+.view label:has(:checked) { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+.view:has(:focus-visible) { outline: 3px solid var(--navy); outline-offset: 2px; }
+body.city-kumamoto #view, body.city-nation #view, body.city-kumamoto #headline, body.city-nation #headline { display: none; }
 
-.controls { display: flex; flex-wrap: wrap; gap: .6rem 1rem; margin-bottom: .6rem; }
-.controls label { display: flex; align-items: center; gap: .4rem; font-weight: 600; }
-select, button { font: inherit; min-block-size: var(--target-size); }
-select {
-  padding: .15rem .4rem; border: 1px solid var(--line); border-radius: 6px;
-  background: var(--page); color: var(--ink); max-inline-size: 14rem;
-}
-.samples { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-bottom: .8rem; font-size: .9rem; }
-.samples span { color: var(--ink-2); }
-.samples[hidden] { display: none; }   /* 見本の無い市区町村（12/10、app.js が hidden にする） */
-.samples button {
-  border: 1px solid var(--line); border-radius: 999px; background: var(--page); color: var(--ink);
-  padding: 0 .8rem; cursor: pointer;
-}
-.samples button:hover { border-color: var(--accent); }
+/* ---------- 知らせの帯 ---------- */
+.notice { grid-area: note; z-index: 5; background: var(--band); }
+.notice > * { display: flex; align-items: center; gap: 9px; min-block-size: 36px; padding: 6px 24px; font-size: 15px; line-height: 22px; }
+.notice > * + *:not(:empty) { border-block-start: 1px solid #fff; }
+.notice > :empty { display: none; }
+[data-screen="start"] .trial.part { display: none; }   /* 一部だけの市の断りは、家を決めてから出す（最初の画面には全国の数の行がある） */
 
-.home {
-  margin: 0 0 .8rem; padding: .6rem .8rem; border-radius: 8px;
-  background: var(--page); border: 1px solid var(--line);
+/* ---------- 地図 ---------- */
+.map { grid-area: map; z-index: 0; min-block-size: 0; min-inline-size: 0; background: #f4f6f9; font: inherit; forced-color-adjust: none; }
+.map .leaflet-tile-pane { filter: url(#tone); }
+.map img.leaflet-tile { inline-size: 257px !important; block-size: 257px !important; mix-blend-mode: normal; }   /* 縮尺が半端でも継ぎ目に白い線が出ないように、1px 重ねる（Leaflet は 256px を直に書く） */
+.map .leaflet-control-attribution { display: none; }   /* 出典は .src-map に、どの画面でも出す */
+.map .leaflet-bar { border: 1px solid var(--edge); border-radius: 4px; box-shadow: none; overflow: hidden; }
+.map .leaflet-bar a { inline-size: 44px; block-size: 44px; line-height: 42px; font-size: 26px; color: var(--ink); }
+.map .leaflet-bar a.leaflet-disabled { color: #8c98a8; }
+.map .leaflet-popup-content-wrapper { border: 2px solid var(--ink); border-radius: 4px; box-shadow: none; color: var(--ink); font: inherit; font-size: 15px; line-height: 22px; }
+.map .leaflet-popup-content { margin: 10px 32px 12px 12px; }   /* 右の空きは閉じるボタンの分 */
+.map .leaflet-popup-content :is(p, li) { text-wrap: inherit; }   /* Leaflet は 1 行にした文の長さで幅を決める */
+.map .leaflet-popup-content p { margin: 0 0 8px; }
+.map .leaflet-popup-tip { border: 2px solid var(--ink); box-shadow: none; }
+.map a.leaflet-popup-close-button { inline-size: 44px; block-size: 44px; line-height: 40px; }
+.pick-home, .pick li button { inline-size: 100%; min-block-size: 44px; border: 1px solid var(--edge); border-radius: 4px; background: #fff; padding: 0 12px; font-weight: 700; }
+.pick ul { max-block-size: 150px; overflow-y: auto; }   /* 続きがあることが分かるように、行の途中で切れる高さ */
+.pick li button { display: flex; align-items: center; gap: 8px; border-width: 0 0 1px; border-color: var(--line); border-radius: 0; padding: 0; text-align: start; }   /* 近くに重なった院から選ぶ一覧 */
+.map-hint {
+  position: absolute; inset-inline: 0; inset-block-start: 40%; z-index: 1000; margin-inline: auto; inline-size: max-content; max-inline-size: 90%; padding: 8px 14px;
+  border-radius: 4px; background: var(--ink); color: #fff; font-weight: 700; pointer-events: none; opacity: 0; transition: opacity .2s;
 }
-.home.warn { border-color: var(--critical); }
-
-.legend ul { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; gap: .25rem; font-size: .88rem; }
-.legend li { display: flex; gap: .5rem; align-items: flex-start; color: var(--ink-2); }
-.legend b { color: var(--ink); font-weight: 600; }
-
-/* 判定の印（地図の点と一覧で同じ） */
-.badge {
-  flex: none; display: inline-grid; place-items: center;
-  inline-size: 1.6em; block-size: 1.6em; border-radius: 50%;
-  font-weight: 700; font-size: .95em; line-height: 1;
-  border: 2px solid var(--ring); box-shadow: 0 0 0 1px rgb(0 0 0 / .25);
-}
-.v-0 { background: var(--good); color: #fff; }
-.v-0t { background: var(--good-soft); color: var(--good-ink); border-color: var(--good); }
-.v-1 { background: var(--warn); color: #0b0b0b; }
-.v-2 { background: var(--serious); color: #0b0b0b; }
-.v-3 { background: var(--critical); color: #fff; }
-.v-walk { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1.5px var(--ink); }
-.v-far { background: var(--neutral); color: #fff; }
-.v-none { background: transparent; box-shadow: 0 0 0 1.5px var(--neutral); }
-.v-unset { background: var(--neutral); color: #fff; }
-/* 一部の層（11/24 の追記 7）の「見つからない」：× の赤を使わず、面の色に灰の破線の輪（「無い」と言い切らない） */
-.v-unk { background: var(--surface); color: var(--ink); border-style: dashed; border-color: var(--neutral); box-shadow: 0 0 0 1px rgb(0 0 0 / .25); }
-.part-head { padding: .4rem .6rem; border-radius: 6px; border: 1.5px dashed var(--neutral); }
-
-.marker-wrap { display: grid; place-items: center; }
-.marker-wrap .badge { font-size: 14px; cursor: pointer; }
-.marker-wrap.dim .badge { opacity: .55; inline-size: 1.1em; block-size: 1.1em; }
-.marker-wrap.sel .badge { outline: 3px solid var(--accent); outline-offset: 2px; }
-.home-icon {
-  display: grid; place-items: center; inline-size: 34px; block-size: 34px; border-radius: 8px;
-  background: var(--home); color: #fff; font-weight: 700; border: 2px solid var(--ring);
-  box-shadow: 0 1px 4px rgb(0 0 0 / .35);
-}
-@media (prefers-color-scheme: dark) { .home-icon { color: #0b0b0b; } }
-.stop-dot { inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--home); border: 1.5px solid var(--ring); }
-.leg-label {
-  background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 4px;
-  padding: 0 .3em; font-size: 12px; white-space: nowrap; box-shadow: 0 1px 2px rgb(0 0 0 / .2);
-}
-
-.summary { display: block; font-size: .85rem; font-weight: 400; color: var(--ink-2); margin-top: .1rem; }
-.list { display: grid; gap: .3rem; }
-.item { border: 1px solid var(--line); border-radius: 8px; background: var(--page); }
-.item.sel { border-color: var(--accent); }
-.item > summary {
-  list-style: none; cursor: pointer; display: grid; grid-template-columns: auto 1fr; gap: .1rem .6rem;
-  padding: .55rem .7rem; min-block-size: var(--target-size);
-}
-.item > summary::-webkit-details-marker { display: none; }
-.item > summary .badge { grid-row: span 2; align-self: center; }
-.item .name { font-weight: 600; display: flex; align-items: baseline; gap: .45em; }
-/* 開け閉めの印（summary の既定の三角は消したので、名前の前に置く。閉じているときは右、開くと下） */
-.item .name::before {
-  content: ""; flex: none; inline-size: .45em; block-size: .45em; translate: 0 -.12em;
-  border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; rotate: -45deg;
-}
-.item[open] .name::before { rotate: 45deg; }
-@media (prefers-reduced-motion: no-preference) { .item .name::before { transition: rotate .2s; } }
-.item .sub { color: var(--ink-2); font-size: .88rem; }
-.item .body { padding: 0 .8rem .8rem; font-size: .92rem; }
-.item .body h3 { font-size: .95rem; margin: .8rem 0 .3rem; }
-.item .body p { margin: .3rem 0; }
-.wins { list-style: none; padding: 0; margin: .2rem 0; display: grid; gap: .2rem; }
-.wins li { display: flex; gap: .5rem; align-items: center; }
-.opt { border-inline-start: 3px solid var(--line); padding-inline-start: .6rem; margin: .5rem 0; }
-.opt .head { font-weight: 600; }
-/* 地図に線で出している案の印。押せる札に見えないよう、枠を付けず、線の見本と文字だけにする（11/21） */
-.opt .drawn {
-  margin-inline-start: .5em; font-size: .8rem; font-weight: 400; color: var(--ink-2); white-space: nowrap;
-}
-.opt .drawn::before {
-  content: ""; display: inline-block; inline-size: 1.4em; block-size: 0; vertical-align: middle;
-  margin-inline-end: .3em; border-top: 4px solid #1f5fbf; border-radius: 2px;
-}
-.opt .drawn.back::before { border-top-color: #7a3fb0; }
-.legs { margin: .2rem 0 0; padding-inline-start: 1.1rem; color: var(--ink-2); }
-.legs li { margin: .1rem 0; }
-.legs .line { color: var(--ink); }
-.small { font-size: .85rem; color: var(--ink-2); }
-
-.notes { margin-top: 1.4rem; border-top: 1px solid var(--line); padding-top: .6rem; font-size: .88rem; color: var(--ink-2); }
-.notes h2 { font-size: 1rem; color: var(--ink); }
-.notes details { margin: .3rem 0; }
-.notes summary { cursor: pointer; font-weight: 600; color: var(--ink); min-block-size: var(--target-size); display: flex; align-items: center; }
-.notes ul { padding-inline-start: 1.2rem; margin: .3rem 0; }
-
-/* 暗い表示：地理院タイルは明るい地図しか無いので、色を反転して暗くする */
-@media (prefers-color-scheme: dark) {
-  .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.85) contrast(.9); }
-  .leaflet-container { background: #1a1a19; }
-  .leaflet-control-attribution { background: rgb(26 26 25 / .8) !important; color: var(--ink-2); }
-  .leaflet-control-attribution a { color: var(--accent); }
-  .leaflet-bar a { background: #2c2c2a; color: var(--ink); border-color: #383835; }
-}
-
-/* 家の場所を探す（11/20） */
-.find { margin: 0 0 .8rem; }
-.find label { display: block; font-weight: 600; margin-bottom: .2rem; }
-.find-row { display: flex; gap: .4rem; }
-.find input[type="search"] {
-  flex: 1; min-inline-size: 0; font: inherit; font-size: max(1rem, 1em); min-block-size: var(--target-size);
-  padding: .2rem .5rem; border: 1px solid #767676; border-radius: 6px; background: var(--page); color: var(--ink);
-}
-.find button, .here {
-  border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--ink); padding: 0 .8rem; cursor: pointer;
-}
-.find button[type="submit"] { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-@media (prefers-color-scheme: dark) { .find button[type="submit"] { color: #0b0b0b; } }
-.find #find-help { margin: .25rem 0 .4rem; }
-.here { font-size: .9rem; }
-.here:hover, .found button:hover { border-color: var(--accent); }
-.find-status:empty { display: none; }
-.find-status {
-  margin: .4rem 0 .3rem; padding: .35rem .6rem; border-radius: 6px; color: var(--ink);
-  background: var(--page); border: 1px solid var(--line); border-inline-start: 4px solid var(--accent);
-}
-.found { margin-bottom: .3rem; }
-.find button[type="submit"]:disabled { opacity: .6; cursor: progress; }
-.found { list-style: none; margin: 0; padding: 0; display: grid; gap: .25rem; }
-.found button {
-  inline-size: 100%; text-align: start; display: flex; justify-content: space-between; gap: .6rem; align-items: center;
-  border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--ink); padding: .2rem .6rem; cursor: pointer;
-}
-.found button .small { flex: none; }
-.gmaps { line-height: 1.8; }
-:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-
-/* いつ（日付・曜日と家を出る時刻、11/20） */
-.controls input[type="time"] {
-  font: inherit; min-block-size: var(--target-size); padding: .1rem .4rem;
-  border: 1px solid #767676; border-radius: 6px; background: var(--page); color: var(--ink);
-}
-.now-btn {
-  border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--ink); padding: 0 .8rem; cursor: pointer;
-}
-.now-btn:hover { border-color: var(--accent); }
-.when {
-  margin: 0 0 .6rem; padding: .55rem .8rem; border-radius: 8px; font-size: .95rem;
-  background: var(--page); border: 1px solid var(--line); border-inline-start: 4px solid var(--accent);
-}
-.when:empty { display: none; }
-.when.warn { border-inline-start-color: var(--warn); }
-
-/* 病院の情報（国・県などの公表、11/20） */
-.pinfo { margin: .4rem 0 .6rem; padding: .5rem .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
-.pinfo h3 { margin: 0 0 .3rem !important; }
-.chips { list-style: none; margin: .2rem 0 .4rem; padding: 0; display: flex; flex-wrap: wrap; gap: .3rem; }
-.chips li { font-size: .82rem; border: 1px solid var(--line); border-radius: 999px; padding: .05rem .6rem; color: var(--ink); background: var(--page); }
-.caution { margin: .2rem 0 .4rem; padding: .4rem .6rem; border-radius: 6px; border: 1px solid var(--critical); color: var(--ink); }
-.caution-tag { font-size: .75rem; font-weight: 600; border: 1px solid var(--critical); border-radius: 4px; padding: 0 .3em; color: var(--ink); }
-.amb { display: grid; gap: .15rem; margin: .3rem 0; }
-.amb-bar { display: block; block-size: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
-.amb-bar span { display: block; block-size: 100%; border-radius: 4px; background: var(--accent); }
-
-/* 「地図で見る」と、スマホで地図から説明へ戻るボタン（11/21） */
-.tomap-row { margin: 0 .8rem .2rem; }
-.tomap, .back-to-detail {
-  font: inherit; font-size: .9rem; min-block-size: var(--target-size); padding: 0 .8rem; cursor: pointer;
-  border: 1px solid var(--accent); border-radius: 6px; background: var(--page); color: var(--accent); font-weight: 600;
-}
-.back-to-detail { box-shadow: 0 1px 4px rgb(0 0 0 / .3); max-inline-size: calc(100vw - 5rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.back-to-detail[hidden] { display: none; }
-@media (min-width: 861px) { .back-to-detail { display: none; } }
-
-/* 地図に出すもの・地区ごとの通いやすさ（11/22） */
-.view { border: 1px solid var(--line); border-radius: 8px; padding: .3rem .8rem .5rem; margin: 0 0 .9rem; display: flex; flex-wrap: wrap; gap: 0 1.2rem; accent-color: var(--accent); }
-.view legend { font-size: .85rem; color: var(--ink-2); padding: 0 .3rem; }
-.view label, .area-l label { display: inline-flex; align-items: center; gap: .4rem; min-height: var(--target-size); cursor: pointer; }
-.view input, .area-l input { width: 1.1rem; height: 1.1rem; margin: 0; }
-body.view-area .find, body.view-area .controls, body.view-area .samples, body.view-area #when, body.view-area #home,
-body.view-area .legend, body.view-area section[aria-labelledby="list-h"] { display: none; }
-.area h2 { font-size: 1.1rem; margin: 0 0 .4rem; }
-.area-lead { margin: 0 0 .5rem; }
-.area-l { border: 0; padding: 0; margin: 0 0 .3rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0 1.2rem; accent-color: var(--accent); }
-.area-l legend { float: left; padding: 0; margin-right: .2rem; color: var(--ink-2); font-size: .9rem; line-height: var(--target-size); }
-.area-legend { list-style: none; margin: .4rem 0 .6rem; padding: 0; display: grid; gap: .3rem; font-size: .9rem; }
-.area-legend li { display: flex; gap: .55rem; align-items: center; color: var(--ink-2); }
-.area-legend b { color: var(--ink); font-weight: 600; }
-.area-legend .sw { width: 1.5rem; height: 1rem; border-radius: 3px; flex: none; }
-.area-legend .sw.nostop { background: color-mix(in oklab, #eb6834 60%, transparent); border: 1.5px dashed #8a3a17; }   /* 11/23 に灰色から橙へ */
-@media (prefers-color-scheme: dark) { .area-legend .sw.nostop { background: color-mix(in oklab, #d95926 60%, transparent); border-color: #f0a07c; } }
-.area-pop p { margin: 0 0 .4rem; }
-.area-pop button { min-height: var(--target-size); padding: .2rem .7rem; border: 1px solid var(--accent); border-radius: 6px; background: var(--surface); color: var(--accent); font: inherit; cursor: pointer; }
-@media (forced-colors: active) { .area-legend .sw { forced-color-adjust: none; border: 1px solid CanvasText; } }
-.area-csv { min-height: var(--target-size); padding: .2rem .8rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
-.area-csv:hover { border-color: var(--accent); }
-
-/* 冒頭の数字・家を置いた直後の要約・ボタン（11/22 夜） */
-.headline { margin: 0 0 .9rem; padding: .5rem .7rem; border-inline-start: 4px solid var(--accent); background: var(--surface); color: var(--ink); }
-.quick { margin: 0 0 .8rem; padding: .5rem .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
-.quick[hidden], .headline[hidden] { display: none; }
-body.view-area .hl-time { display: none; }   /* 家を出る時刻の文は病院ごとの表示だけ（11/24 夜） */
-body.view-area .quick { display: none; }
-.link-btn, .near-btn { min-height: var(--target-size); padding: .1rem .6rem; margin-inline-start: .2rem; border: 1px solid var(--accent); border-radius: 6px; background: transparent; color: var(--accent); font: inherit; cursor: pointer; }
-/* 受付の情報が無い病院の印は小さな灰色の点（白い丸が「○ 滞在が短ければ」と見分けにくかった） */
-.marker-wrap.dim .badge { opacity: .6; inline-size: .7em; block-size: .7em; background: var(--neutral); box-shadow: none; color: transparent; }
-.legend details > summary { cursor: pointer; font-weight: 600; min-height: var(--target-size); display: list-item; line-height: var(--target-size); color: var(--ink); }   /* list-item で開閉の ▶ を出す（flex だと消えていた） */
-.opt .wait { color: var(--ink); font-weight: 600; }   /* 手順の中と、手順を畳んだときの「途中、…待ちます」（11/25） */
-.near-note { color: var(--ink); font-weight: 600; }
-/* 通院の例の下に畳んだ「締めに間に合う最も遅い便・帰りの最終便」（11/22 深夜） */
-.more-opts { margin: .6rem 0; }
-.more-opts > summary { cursor: pointer; font-weight: 600; min-height: var(--target-size); line-height: 1.4; padding-block: .6rem; display: list-item; color: var(--ink); }
-.more-opts h3 { font-size: 1rem; }
-/* 「ここを家にする」の吹き出しと、1 本指でなぞったときの案内（11/23） */
-.pick p { margin: 0 0 .5rem; }
-.pick-home { min-height: var(--target-size); padding: .4rem .9rem; font: inherit; font-weight: 600; border-radius: 8px; border: 1px solid #1f5fbf; background: #1f5fbf; color: #fff; cursor: pointer; }
-.map-hint { position: absolute; inset-inline: 0; inset-block-start: 40%; margin-inline: auto; inline-size: max-content; max-inline-size: 90%; padding: .5rem .9rem; border-radius: 8px; background: rgb(0 0 0 / .72); color: #fff; font-weight: 600; z-index: 1000; pointer-events: none; opacity: 0; transition: opacity .2s; }
 .map-hint.show { opacity: 1; }
+.leaflet-over-pane { pointer-events: none; }
+.leaflet-over-pane svg { position: absolute; overflow: hidden; font: inherit; }
+.ties { position: absolute; inset: 0; z-index: 2; inline-size: 100%; block-size: 100%; overflow: visible; pointer-events: none; forced-color-adjust: none; font: inherit; }
+
+/* 見本の家。家の印と名札で 1 つのボタン。場所（left・top）は地図の入れ物の左上から */
+.samples { grid-area: map; z-index: 3; position: relative; pointer-events: none; forced-color-adjust: none; }
+.samples[inert] { opacity: 0; }   /* 地図の吹き出しが開いている間 */
+.samples button {
+  position: absolute; visibility: hidden; min-block-size: 44px; border: 0; border-radius: 3px; background: #fff; color: var(--ink); padding: 0 7px; pointer-events: auto;
+  text-align: start; font-size: 15px; line-height: 20px; white-space: nowrap;   /* 場所が決まるまで（app.js）は見せない */
+}
+.samples button.bare { background: none; -webkit-text-stroke: 4px #fff; paint-order: stroke fill; }   /* 見本の結果を出している家は、名札の地を敷かない（線に掛からない所が無いときは、ほかの見本と同じ 2 行の札にする） */
+.samples svg { display: block; }
+.samples .hs { position: absolute; inset: var(--y) auto auto var(--x); overflow: visible; transform-origin: 0 0; scale: .82; -webkit-text-stroke: 0; }   /* 家の印。本当の場所に置く */
+.samples .own .hs { scale: 1.2; }
+.samples [data-dir]:not([data-dir=""]) .hs, .samples .ar { display: none; }
+.samples [data-dir]:not([data-dir=""]) .ar { display: inline-block; margin-inline-start: 10px; }   /* 窓の外の家の向き */
+.samples [data-dir="東"] .ar { rotate: 90deg; }
+.samples [data-dir="南"] .ar { rotate: 180deg; }
+.samples [data-dir="西"] .ar { rotate: -90deg; }
+.samples .dn { display: block; }
+.samples .bare .dn { display: inline; font-weight: 400; }
+
+/* ---------- 1 日の図とつまみ ---------- */
+.day-chart, .axis { position: relative; z-index: 1; min-inline-size: 0; }
+.day-chart > svg, .axis > svg { position: absolute; inset-block-start: 0; inset-inline-start: 0; overflow: visible; font: inherit; }
+.day-chart, .axis, .mini, .mk, .key svg { forced-color-adjust: none; }
+/* つまみの真ん中が軸の目盛りに合うように、溝を軸の両端から半径ぶん外へ出す。--lm は軸の左へ出す分、--span は軸の分（どちらも時刻の分） */
+.leave {
+  --tw: 29px; --lm: 35; --span: 960;
+  --lead: calc(var(--axw) * var(--lm) / var(--span));
+  z-index: 4; appearance: none; justify-self: start; block-size: 44px; margin: 0; padding: 0; border: 0; background: none; cursor: pointer; touch-action: pan-y;
+  margin-inline-start: calc(var(--ax) - var(--lead) - var(--tw) / 2); inline-size: calc(var(--axw) + var(--lead) + var(--tw));
+  --thumb: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M5 2L10 7L5 12' fill='none' stroke='%23121c2b' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 14px no-repeat;
+}
+body[data-t] .leave { --thumb: #121c2b url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M5 2L10 7L5 12' fill='none' stroke='%23fff' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 14px no-repeat; }
+.leave::-webkit-slider-runnable-track { block-size: 44px; background: none; }
+.leave::-moz-range-track { block-size: 44px; background: none; }
+.leave::-webkit-slider-thumb {
+  appearance: none; inline-size: var(--tw); block-size: var(--tw); margin-block-start: calc((44px - var(--tw)) / 2);
+  border: 3px solid var(--ink); border-radius: 50%; background: var(--thumb); box-shadow: 0 0 0 2.5px #fff; forced-color-adjust: none;
+}
+.leave::-moz-range-thumb {
+  box-sizing: border-box; inline-size: var(--tw); block-size: var(--tw);
+  border: 3px solid var(--ink); border-radius: 50%; background: var(--thumb); box-shadow: 0 0 0 2.5px #fff; forced-color-adjust: none;
+}
+.leave:focus-visible { outline: none; }
+.leave:focus-visible::-webkit-slider-thumb { outline: 3px solid var(--go); outline-offset: 3px; }
+.leave:focus-visible::-moz-range-thumb { outline: 3px solid var(--go); outline-offset: 3px; }
+
+/* ---------- 最初の画面 ---------- */
+.intro { grid-area: intro; }
+.intro strong { font-weight: inherit; }
+.find { grid-area: find; }
+.find-l { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.find-l label { font-weight: 700; white-space: nowrap; }
+.find-what { font-weight: 400; font-size: 16px; }
+#find-help { font-size: 14px; color: var(--sub); text-align: end; }
+.find-row { display: flex; }
+#q { flex: 1; min-inline-size: 0; border: 2px solid var(--navy); font-weight: 400; appearance: none; text-overflow: ellipsis; }
+#q::placeholder { color: #5f6b7c; opacity: 1; }
+.find-status:not(:empty) { margin-block-start: 8px; padding: 8px 12px; border-radius: 4px; background: var(--band); }
+.found button {
+  inline-size: 100%; min-block-size: 44px; display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  border: 0; border-block-end: 1px solid var(--line); background: none; padding: 4px 0; text-align: start; font-weight: 700;
+}
+.found button:hover { background: #f4f6f9; }
+.found button .small { flex: none; font-weight: 400; }
+.app:has(.samples[hidden]) .s-hint { display: none; }
+.facts { grid-area: facts; }
+.headline .hl-rest, .headline .hl-more-btn, .headline [data-toarea] { display: none; }   /* 続きの数は「入っていないもの・前提・出典」に、地区ごとへは #view から */
+.sample { grid-area: sample; z-index: 3; }
+.verdict { display: flex; align-items: center; gap: 8px; font-weight: 700; white-space: nowrap; }
+.verdict.ok { color: var(--ok); }
+.verdict .cond { display: inline-block; white-space: nowrap; margin-inline-start: 6px; font-size: 16px; font-weight: 400; color: var(--sub); }
+/* 図の線の見本つきの説明 */
+.key { display: flex; gap: 6px; font-size: 14px; line-height: 20px; }
+.key svg { flex: none; inline-size: 16px; block-size: 20px; }
+.key.sub { padding-inline-start: 22px; color: var(--sub); }
+
+/* ---------- 家の場所についての答え ---------- */
+.home { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }   /* ふだんは読み上げだけ */
+.home.busy, .home.warn { grid-area: home; position: static; inline-size: auto; block-size: auto; overflow: visible; clip-path: none; }
+.home.warn h2 { font-size: 32px; line-height: 44px; }
+.home.warn h2 + p { margin-block: 8px 16px; font-size: 18px; line-height: 28px; }
+.home.warn .small { margin-block-start: 18px; font-size: 16px; line-height: 26px; }
+.near-btn { min-block-size: 48px; padding: 4px 20px; border: 0; border-radius: 4px; background: var(--navy); color: #fff; font-weight: 700; }
+
+/* ---------- 病院を開いた画面 ---------- */
+.op-name { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+#open-h { min-inline-size: 0; }
+#open-h:focus { outline: none; }   /* 開いたときに読み上げの位置を移すためだけの focus */
+.op-v { display: flex; align-items: center; }
+.op-v .link { margin-inline-start: auto; }
+.op-note { font-size: 14px; line-height: 21px; }
+.caution-tag { display: inline-block; font-size: 14px; line-height: 20px; font-weight: 700; border: 1px solid var(--ink); border-radius: 3px; padding: 0 5px; color: var(--ink); white-space: nowrap; }
+.ride-h { display: flex; align-items: center; column-gap: 8px; white-space: nowrap; }
+.ride-h h3 { font-size: 17px; line-height: 44px; }
+.ride-h .long { font-size: 15px; }   /* 仮の家の「停留所の近くに着く」 */
+.ride-h h3 span { margin-inline-start: 12px; }
+.steps { display: flex; gap: 2px; flex: 1 0 90px; max-inline-size: 106px; margin-inline-start: auto; }   /* 見出しが長いときは 1 つ 44px まで縮める */
+.steps button { flex: 1; block-size: 44px; border: 0; padding: 0; font-size: 15px; font-weight: 700; background: #e6effb; color: #0f4c9e; }
+.steps button:first-child { border-radius: 4px 0 0 4px; }
+.steps button:last-child { border-radius: 0 4px 4px 0; }
+.ride.back .steps button { background: #fbece4; color: #9a3208; }
+.ride .steps button:disabled { background: #f1f3f6; color: #5f6b7c; font-weight: 400; cursor: default; }
+.steps button:hover:not(:disabled) { filter: brightness(.96); }
+.legs li { display: flex; align-items: baseline; gap: 8px; color: var(--sub); }
+.legs time { flex: none; min-inline-size: 3.1em; text-align: end; font-weight: 700; white-space: nowrap; }
+.legs li > span { min-inline-size: 0; display: flex; flex-wrap: wrap; column-gap: 8px; }
+.legs .on { color: var(--ink); }
+.ride.go .on time { color: var(--go); }
+.ride.back .on time { color: var(--back); }
+.before, .before-row { font-size: 14px; color: var(--sub); }
+
+/* ---------- 一覧 ---------- */
+.list { position: relative; isolation: isolate; }
+.grp { display: flex; align-items: baseline; border-block-start: 2px solid var(--navy); background: #fff; color: var(--navy); }
+.grp h3 { font-size: 17px; line-height: 30px; }
+.grp p { margin-inline-start: 14px; font-size: 14px; color: var(--sub); white-space: nowrap; }
+.grp .link { position: relative; z-index: 1; margin: -8px 0 -8px auto; padding-inline-start: 10px; }
+.row-b { position: relative; inline-size: 100%; border: 0; background: none; padding: 0; text-align: start; }
+.row-b .nm { min-inline-size: 0; font-size: 16px; text-decoration: underline 1px var(--edge); text-underline-offset: 3px; }
+.row-b:hover .nm { text-decoration-color: currentColor; text-decoration-thickness: 2px; }
+.row-b .far { font-size: 14px; color: var(--sub); white-space: nowrap; }
+.row-b .fast { margin-inline-start: 12px; }
+.row-b .past { display: inline-block; }
+.row-b .why { font-size: 14px; }
+.row-b .why b { font-size: 15px; margin-inline-end: 10px; }
+.mini { display: block; }
+.list-foot { display: flex; flex-wrap: wrap; align-items: center; column-gap: 20px; font-size: 14px; white-space: nowrap; border-block-start: 2px solid var(--navy); background: #fff; }
+.list-foot:empty { display: none; }
+.list-foot > span { display: inline-flex; align-items: center; gap: 6px; min-block-size: 34px; }
+.list-foot button { border: 0; background: none; min-block-size: 44px; padding: 0; margin-inline-end: 4px; font-size: 16px; font-weight: 700; text-decoration: underline 1px var(--edge); text-underline-offset: 3px; }
+.list-note { font-size: 14px; color: var(--sub); }
+
+/* ---------- 凡例と出典 ---------- */
+.legend { white-space: nowrap; }
+.legend h2:empty { display: none; }
+.legend li { display: flex; align-items: center; gap: 9px; }
+.netleg { display: flex; align-items: center; gap: 10px; font-size: 15px; }
+.src { font-size: 14px; line-height: 20px; color: var(--sub); }
+.src a { color: inherit; }
+.src > span, #area-src > span { display: inline-block; margin-inline-end: 8px; }
+body:not([data-screen="start"]) #src .pop { display: none; }
+
+/* ---------- 地区ごと ---------- */
+.area-lead { font-size: 18px; line-height: 29px; margin-block-start: 6px; }
+.area-l { display: flex; flex-wrap: wrap; gap: 8px; accent-color: var(--navy); }
+.area-l legend { padding: 0; font-weight: 700; line-height: 28px; }
+.area-l legend span { margin-inline-start: 12px; font-size: 14px; font-weight: 400; color: var(--sub); }
+.area-l label { flex: 1 1 0; min-block-size: 48px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 4px; white-space: nowrap; cursor: pointer; }
+.area-l label:has(:checked) { border: 2px solid var(--navy); padding: 0 11px; }
+.area-l label span { margin-inline-start: auto; }
+#area-more:not(:empty) { margin-block: 10px 0; }
+.area-th, .area-legend li { display: grid; grid-template-columns: 24px 124px minmax(0, 1fr) 72px; column-gap: 12px; align-items: center; }
+.area-th { grid-template-columns: 160px minmax(0, 1fr) auto; padding-block: 28px 6px; font-size: 15px; color: var(--sub); }
+.area-legend li { min-block-size: 38px; border-block-start: 1px solid var(--line); }
+.area-legend li:has(small) { padding-block-start: 7px; }
+.area-legend { border-block-end: 1px solid var(--line); margin-block-end: 6px; }
+/* 押した地区の枠（地図の左下。押した所が隠れるときは右上） */
+.area-pop {
+  position: absolute; z-index: 1000; inset: auto auto 44px 24px; min-inline-size: 192px; max-inline-size: 250px; padding: 8px 10px 10px; border: 2px solid var(--ink); border-radius: 4px;
+  background: #fff; font-size: 15px; line-height: 22px; cursor: auto;
+}
+.area-pop.alt { inset: 18px 24px auto auto; }
+.area-pop b { font-size: 14px; white-space: nowrap; }
+.area-pop button { inline-size: 100%; min-block-size: 44px; margin-block-start: 8px; border: 1px solid var(--edge); border-radius: 4px; background: #fff; font-weight: 700; }
+.area-net { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 18px; forced-color-adjust: none; }
+/* 段の色。--c は地図の塗りと同じ色、縁は塗っていない所と見分けにくい段だけ */
+.area-legend .sw { inline-size: 24px; block-size: 24px; background: var(--c); outline: 1px solid var(--e, transparent); outline-offset: -1px; forced-color-adjust: none; }
+.area-legend .val { display: flex; align-items: center; gap: 9px; font-weight: 700; }
+.area-legend .val i { flex: none; block-size: 24px; inline-size: calc(var(--v) / var(--m) * (100% - 64px)); background: var(--c); outline: 1px solid var(--e, transparent); outline-offset: -1px; forced-color-adjust: none; }
+.area-legend .pop { text-align: end; }
+.area-legend :is(.val, .pop) { white-space: nowrap; }
+.area-legend small { grid-column: 3 / -1; padding-block: 5px 7px; font-size: 14px; line-height: 16px; color: var(--sub); }
+.area-legend + .small + p { margin-block-start: 12px; line-height: 26px; }
+.area-btn { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin-block: 8px 4px; }
+
+/* ---------- 畳みと、上に開く画面（病院の情報・前提と出典） ---------- */
+summary { cursor: pointer; }
+.more-opts > summary, .notes summary { min-block-size: 44px; padding-block: 10px; line-height: 24px; font-weight: 700; }
+.list-note summary { min-block-size: 44px; line-height: 44px; font-weight: 700; color: var(--navy); }
+dialog { inline-size: min(760px, 100vw - 24px); max-block-size: calc(100dvh - 32px); padding: 0 20px 20px; border: 2px solid var(--ink); border-radius: 4px; background: #fff; color: var(--ink); overflow-y: auto; overscroll-behavior: contain; }
+dialog::backdrop { background: rgb(18 28 43 / .45); }
+dialog > form { position: sticky; inset-block-start: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 12px; background: #fff; border-block-end: 1px solid var(--line); }
+dialog h2 { font-size: 20px; line-height: 28px; }
+dialog h3 { font-size: 17px; margin-block: 16px 4px; }
+dialog p { margin-block: 6px; }
+.notes ul { padding-inline-start: 20px; list-style: disc; }
+.notes ul.kinds { padding: 0; list-style: none; }
+.kinds li { display: flex; gap: 8px; margin-block: 6px; }
+.badge { flex: none; }
+.notes li { margin-block: 4px; }
+/* 病院の情報の中身（公表情報・通院の例） */
+.chips { display: flex; flex-wrap: wrap; gap: 5px; margin-block: 6px; }
+.chips li { font-size: 14px; border: 1px solid var(--line); border-radius: 4px; padding: 0 8px; }
+.caution { padding: 8px 12px; border: 1px solid var(--ink); border-radius: 4px; }
+.amb { display: grid; gap: 3px; margin-block: 8px; }
+.amb-bar { display: block; block-size: 8px; background: var(--line); forced-color-adjust: none; }
+.amb-bar span { display: block; block-size: 100%; background: var(--mute); }
+.wins li { display: flex; align-items: center; gap: 8px; margin-block: 3px; }
+.opt { margin-block: 10px; }
+.opt .head { font-weight: 700; }
+.h-cond { font-weight: 400; }
+
+/* ================= 2 列（幅 1200px 以上） ================= */
+@media (min-width: 1200px) {
+  .sp, .when-open { display: none; }
+  .app { grid-template-columns: minmax(0, 1fr) 728px; block-size: 100dvh; }
+  .bar { display: flex; align-items: center; gap: 10px; block-size: 64px; padding-inline: 24px; border-block-end: 1px solid var(--line); background: #fff; }
+  h1 { font-size: 20px; margin-inline-end: 4px; }
+  .city-d { flex: none; min-inline-size: 96px; max-inline-size: 124px; }
+  .hb-row { display: flex; flex: 0 1 214px; min-inline-size: 0; }
+  .home-line { flex: 1; }
+  .home-line button { border-inline-start: 1px solid var(--line); }
+  .sel .lb { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+  .controls { display: flex; gap: 10px; }
+  .clock { gap: 8px; }
+  .clock .notime { display: none; }
+  .view { flex: none; margin-inline-start: auto; }
+
+  /* 家を決めた後の一覧：見出し 90px・一覧（ここだけ動く）・下の段 100px */
+  [data-screen="list"] .app { grid-template: "bar bar" 64px "note note" auto "map home" auto "map hosp" minmax(0, 1fr) "leg axis" 100px / minmax(0, 1fr) 728px; }
+  .lower { display: contents; }
+  .hosp { grid-area: hosp; z-index: 3; display: flex; flex-direction: column; min-block-size: 0; padding-inline-start: 24px; }
+  .hosp-h { display: flex; align-items: center; justify-content: space-between; block-size: 40px; margin-block-start: 14px; padding-inline-end: 24px; }
+  #list-h { font-size: 26px; line-height: 40px; white-space: nowrap; }
+  [data-screen="list"][data-near][data-t] #list-h { font-size: 21px; }   /* 「停留所の近くを出ると」の分だけ長い */
+  [data-screen="list"][data-t] .hosp .notime { display: block; }
+  .to-list, .back-big, .list-box .before { display: none; }
+  .nf { display: contents; }
+  .mini { margin-block-start: -5px; }   /* 図の SVG は上下に 5px の余白を持つ */
+  .list-lead { font-size: 16px; line-height: 24px; margin-block: 1px 11px; }
+  .list-box { flex: 1; min-block-size: 0; margin-block-end: 16px; padding-block-start: 2px; overflow: hidden auto; scrollbar-width: thin; }
+  /* 1 時間ごとの縦の線と、決めた時刻の線。--hours は軸の時間の数、--at は決めた時刻の軸の上の割合（0〜1） */
+  [data-screen="list"] .list::before, [data-screen="open"] .list::before {
+    content: ""; position: absolute; z-index: -1; inset-block: 0; inline-size: calc(var(--axw) + 1px);
+    background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px calc(var(--axw) / var(--hours, 16))); forced-color-adjust: none;
+  }
+  [data-screen="list"][data-t] .list::after {
+    content: ""; position: absolute; z-index: -1; inset-block: 0; inset-inline-start: calc(var(--axw) * var(--at) - 1px); border-inline-start: 2px solid var(--ink);
+  }
+  .grp { block-size: 32px; margin-inline-end: 24px; }
+  .rows + .grp { margin-block-start: 4px; }
+  [data-screen="list"] .row-b { display: grid; grid-template: 21px 29px / 20px auto minmax(0, 1fr); column-gap: 8px; align-items: center; line-height: 20px; }
+  [data-screen="list"][data-t] .row-b { grid-template-rows: 21px 27px; }
+  [data-screen="list"] .row-b .nm { overflow: clip; overflow-clip-margin: 4px; text-overflow: ellipsis; white-space: nowrap; }
+  [data-screen="list"] .row-b .far { justify-self: end; margin-inline-end: 24px; padding-inline-start: 6px; background: #fff; line-height: 18px; }
+  /* 往復できない行：理由は左から 330px の所。入らなければ名前の幅まで左へ寄せ、それでも入らなければ折る */
+  [data-screen="list"] .row.bad .row-b { grid-template-rows: minmax(21px, auto) 27px; }
+  [data-screen="list"] .row.bad .nf { grid-area: 1 / 2 / auto / -1; display: flex; column-gap: 8px; margin-inline-end: 24px; }
+  [data-screen="list"] .row.bad .nm { flex: 0 99999 294px; min-inline-size: min-content; }
+  [data-screen="list"] .row-b .why { flex: 0 1 auto; background: #fff; }
+  [data-screen="list"] .row-b .mini { grid-area: 2 / 1 / auto / -1; align-self: start; }
+  .list-foot { margin-inline-end: 24px; margin-block-start: 4px; }
+  .list-note { margin-inline-end: 24px; }
+  .axis { grid-area: axis; }
+  [data-screen="list"] .leave { grid-area: axis; margin-block-start: -22px; }
+  [data-screen="list"] .legend { grid-area: leg; z-index: 3; padding: 7px 0 0 24px; }
+  [data-screen="list"] .legend ul { display: grid; grid: repeat(3, 24px) / auto-flow max-content; column-gap: 18px; font-size: 15px; }
+  [data-screen="list"] .legend h2 { display: none; }
+  .nation-part[data-screen="list"] .legend li:nth-child(n+7) { display: none; }   /* 言葉が長い市では 3 列目が時刻の軸に重なる（隠すのは、一覧の下に数が出る種類） */
+  [data-screen="list"] .src-map { grid-area: leg; z-index: 3; align-self: end; margin: 0 0 1px 24px; }
+  [data-screen="list"] .about-b { grid-area: leg; z-index: 3; justify-self: start; align-self: end; margin-inline-start: 300px; padding-block-start: 22px; line-height: 22px; font-size: 14px; }
+  [data-screen="list"] #src { grid-area: axis; z-index: 3; align-self: end; margin: 0 0 1px 24px; white-space: nowrap; }
+
+  /* 家の近くに停留所が無いとき：図とつまみを出さず、地図を下の端まで伸ばす */
+  [data-screen="list"] .app:has(.home.warn) { grid-template: "bar bar" 64px "note note" auto "map home" auto "map leg" auto "map src" auto "map hosp" minmax(0, 1fr) / minmax(0, 1fr) 728px; }
+  [data-screen="list"] .home { margin: 12px 24px 0; }
+  [data-screen="list"] .app:has(.home.warn) .legend { padding-block-start: 28px; }
+  [data-screen="list"] .app:has(.home.warn) .legend ul { grid: auto-flow 26px / none; }
+  [data-screen="list"] .app:has(.home.warn) #src { grid-area: src; margin: 24px 24px 0; padding-block: 10px 44px; border-block-start: 1px solid var(--line); }
+  [data-screen="list"] .app:has(.home.warn) .about-b { grid-area: src; margin: 0 0 16px 24px; }
+  [data-screen="list"] .app:has(.home.warn) .src-map { grid-area: map; }
+
+  /* 病院を開いた画面：上の段は動かず、凡例・ほかの院・出典だけが動く。図は 200px まで、低い窓では 130px まで縮む */
+  [data-screen="open"] .app {
+    grid-template: "bar bar" 64px "note note" auto "map open" auto "map chart" minmax(calc(var(--up) + 164px + var(--below)), calc(var(--up) + var(--tall, 234px) + var(--below))) "lower lower" minmax(80px, 1fr) / minmax(0, 1fr) 728px;
+  }
+  /* 注意の 2 行は帰りの欄の下に置き、行きの説明が長いときの空きを使う（上の段を低くして、低い窓でも図を切らない） */
+  .open { grid-area: open; z-index: 3; padding: 12px 24px 0; display: grid; grid-template-columns: 322px 338px; justify-content: space-between; }
+  .op-head, .rides, .before-row { display: contents; }
+  .op-name, .op-v, .op-note { grid-column: 1 / -1; }
+  .ride:first-child { grid-area: 4 / 1 / span 2; }
+  #open-h { font-size: 32px; line-height: 44px; }
+  #open-h.long { font-size: 24px; line-height: 30px; }   /* 1 行に入らない名前 */
+  .verdict { font-size: 17px; line-height: 28px; }
+  .op-v { grid-row: 2; block-size: 28px; }
+  [data-screen="open"][data-t] .op-v .notime { display: block; margin-inline-end: 212px; }   /* 右は「入っていないもの・前提・出典」 */
+  .op-note p { padding-block: 2px; }
+  .legs { line-height: 25px; }
+  .ride:first-child :is(.legs, .key) { margin-inline-end: -14px; }   /* 右の欄との間まで使う（締めの注意と、降りる停留所の行を折らない） */
+  .ride .key:first-of-type { padding-block-start: 2px; }
+  .ride { padding-block-end: 4px; }
+  .before-row p { grid-area: 5 / 2; align-self: end; margin-inline-end: -14px; padding-block-end: 4px; line-height: 18px; }   /* 右の余白へ少し出して 2 行に収める */
+  .rides:empty + .before-row p { grid-column: 1 / -1; }
+  .before-row .link { grid-area: 2 / 1 / auto / -1; place-self: center end; position: relative; min-block-size: 28px; color: var(--navy); }   /* 判定の行の右端 */
+  :is(.before-row .link, .to-list)::after { content: ""; position: absolute; inset: -16px 0 0; }   /* 行の高さは変えずに、押せる高さを 44px にする */
+  .to-list::after { inset: 0 0 -16px; }
+  .op-name .link { position: relative; z-index: 1; }
+  [data-screen="open"] .day-chart, [data-screen="start"] .day-chart { grid-area: chart; }
+  [data-screen="open"] .leave { grid-area: chart; align-self: end; margin-block-end: calc(var(--below) - 22px); }
+  [data-screen="open"] .src-map { grid-area: map; z-index: 3; align-self: end; justify-self: start; margin: 0 0 8px 21px; padding-inline: 3px; line-height: 18px; background: rgb(255 255 255 / .88); }
+  [data-screen="open"] .lower {
+    --nm: 322px;   /* ほかの院の名前の列（軸の左の端まで） */
+    grid-area: lower; z-index: 3; display: grid; grid-template: "leg hosp" auto "src hosp" 1fr / calc(100% - 704px - var(--nm)) minmax(0, 1fr);
+    align-content: start; border-block-start: 2px solid var(--navy); background: #fff; overflow-y: auto; scrollbar-width: thin;
+  }
+  [data-screen="open"] .legend { grid-area: leg; padding: 5px 0 0 24px; font-size: 15px; line-height: 26px; white-space: normal; }
+  .legend h2 { font-size: 18px; line-height: 26px; }
+  [data-screen="open"]:not(.nation-part) .legend ul { columns: 2; column-gap: 0; }
+  [data-screen="open"] #src { grid-area: src; padding: 10px 0 12px 24px; }
+  [data-screen="open"] .about-b { display: none; }
+  .src-map { pointer-events: none; }   /* 上の「入っていないもの・前提・出典」を押せるように、リンクだけ押せる */
+  .src-map a { pointer-events: auto; }
+  [data-screen="open"] .hosp { padding: 0; display: grid; grid-template: "h lead" 32px "box box" auto / var(--nm) 1fr; }
+  [data-screen="open"] .hosp-h { grid-area: h; display: block; block-size: auto; margin: 0; padding: 4px 0 0 12px; }
+  [data-screen="open"] .to-list { display: block; position: absolute; inset-inline-end: 24px; z-index: 1; min-block-size: 28px; margin-block-start: -28px; padding-inline-start: 8px; background: #fff; }   /* 下の段を動かしても残るので、図に重なっても読める白い地 */
+  [data-screen="open"] #list-h { font-size: 17px; line-height: 26px; color: var(--navy); }
+  [data-screen="open"] #list-h small { margin-inline-start: 10px; font-size: 14px; font-weight: 400; color: var(--sub); }
+  [data-screen="open"] .list-lead { grid-area: lead; margin: 4px 0 0; font-size: 14px; line-height: 26px; color: var(--sub); white-space: nowrap; }
+  [data-screen="open"] .list-box { grid-area: box; margin: 0; padding: 0; overflow: visible; }
+  [data-screen="open"] .list::before { inset-inline-start: var(--nm); }
+  [data-screen="open"] :is(.grp, .list-foot, .list-note) { display: none; }
+  [data-screen="open"] .row-b { min-block-size: 45px; display: grid; grid-template: minmax(19px, auto) minmax(19px, auto) / 24px calc(var(--nm) - 45px) 704px; column-gap: 9px; padding: 4px 0 0 12px; line-height: 19px; }
+  [data-screen="open"] .row-b :is(.nm, .far, .why) { grid-column: 2; }
+  [data-screen="open"] .row-b .why { padding-inline-end: 8px; }
+  [data-screen="open"] .row-b > .mk { grid-area: 1 / 1 / span 2; align-self: center; }
+  [data-screen="open"] .row-b .far { grid-row: 2; white-space: normal; }
+  [data-screen="open"] .row-b .mini { grid-area: 1 / 3 / span 2; justify-self: start; margin: -2px 0 0 -9px; }
+
+  /* 最初の画面：右の欄は 640px。家の線より下は、左の端から右の欄まで白い地 */
+  [data-screen="start"] .app {
+    --ax: 0px; --below: 78px; --up: 88px;
+    grid-template:
+      "note note note" auto "map bar ." auto "map intro ." auto "map find ." auto "map home ." auto "map facts ." auto "map sample ." auto
+      "map chart ." minmax(calc(var(--up) + 130px + var(--below)), calc(var(--up) + var(--room, 230px) + var(--below))) "leg src ." auto / minmax(0, 1fr) 640px 24px;
+    align-content: start;   /* 高さは窓に合わせ、入りきらない分はページが動く */
+  }
+  [data-screen="start"] .app:has(.sample[hidden]) { --up: 0px; --below: 8px; --room: 100vh; }   /* 見本を出さない市は、地図を下の端まで伸ばす */
+  [data-screen="start"] .app:has(.sample[hidden]) :is(.src-map, .about-b) { margin-block-start: 0; }
+  [data-screen="start"] .bar { display: contents; }
+  [data-screen="start"] :is(.hb-row, .controls, .leave, .axis, .hosp) { display: none; }
+  [data-screen="start"] h1 { grid-area: bar; margin: 22px 0 0; font-size: 46px; line-height: 60px; letter-spacing: -.01em; }
+  .intro { margin-block-start: 4px; font-size: 18px; line-height: 28px; max-inline-size: 504px; }
+  .find { font-size: 16px; }
+  .find-l { block-size: 45px; padding-block: 12px 6px; }
+  .find-l label { font-size: 18px; }
+  .find-row { gap: 8px; padding-inline-start: calc(max(104px, var(--city)) + 8px); }
+  #q { block-size: 56px; font-size: 18px; padding: 0 14px; }
+  .find-row .btn { inline-size: 96px; font-size: 18px; }
+  [data-screen="start"] .city-d { grid-area: find; z-index: 7; justify-self: start; inline-size: max(104px, var(--city)); max-inline-size: none; min-inline-size: 0; block-size: 56px; margin-block-start: 45px; }
+  .here-row { display: grid; grid-template-columns: max-content 1fr; column-gap: 16px; margin-block: 8px 15px; line-height: 22px; }
+  .here-row .btn { grid-row: span 2; }
+  .app:has(.samples[hidden]) .here-row .btn { grid-row: auto; }
+  [data-screen="start"] .home { margin-block-end: 12px; padding: 8px 12px; border-radius: 4px; background: var(--band); }
+  .facts { border-block-start: 1px solid var(--line); padding-block: 7px 11px; font-size: 15px; line-height: 25px; }
+  .facts .headline { max-inline-size: 510px; }
+  [data-screen="start"] .view { grid-area: facts; justify-self: end; align-self: end; margin-block-end: -2px; }
+  .sample { border-block-start: 1px solid var(--line); padding-block-start: 9px; }
+  .sample-t { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-block-size: 38px; }
+  .sample-t .link { margin-block: -3px; }
+  #sample-h { font-size: 22px; line-height: 32px; }
+  .sample .verdict { line-height: 26px; }
+  .sample .verdict + .key { margin-block-start: 9px; }
+  [data-screen="start"] .samples, [data-screen="start"] .map { margin: 0 16px var(--below) 0; }
+  [data-screen="start"] .day-chart > svg { inset-block: auto 0; }   /* 家の線を地図の下の端にそろえる */
+  .samples .tk { margin-block-start: 3px; }
+  .samples .bare { block-size: 44px; padding: 7px 6px 15px; font-size: 18px; line-height: 22px; }
+  .samples .bare .dn { margin-inline-start: 4px; font-size: 15px; }
+  .samples .bare .tk { position: absolute; inset: 30px auto auto 6px; margin: 0; background: rgb(255 255 255 / .8); }
+  [data-screen="start"] .legend { grid-area: leg; z-index: 3; margin-block-start: -66px; padding-inline-start: 24px; display: grid; grid-template-columns: 244px max-content; align-content: start; font-size: 15px; line-height: 25px; }
+  [data-screen="start"] .legend h2 { grid-column: 1 / -1; margin-block-end: 2px; }
+  [data-screen="start"] .src-map { grid-area: leg; z-index: 3; margin: 24px 0 8px 24px; line-height: 18px; }
+  [data-screen="start"] #src { grid-area: src; min-block-size: 48px; }
+  [data-screen="start"] .about-b { grid-area: src; z-index: 3; justify-self: end; align-self: end; padding-block-start: 10px; font-size: 14px; }
+
+  /* 地区ごと */
+  [data-screen="area"] .app { grid-template: "bar bar" 64px "note note" auto "map area" minmax(0, 1fr) / minmax(0, 1fr) 728px; }
+  .area { grid-area: area; z-index: 3; overflow-y: auto; scrollbar-width: thin; padding: 12px 24px; }
+  .area h2 { font-size: 32px; line-height: 44px; }
+  .area-l { margin-block-start: 14px; }
+  .area-b > .src { margin-block-start: 8px; }
+  [data-screen="area"] .src-map { grid-area: map; z-index: 3; align-self: end; justify-self: start; margin: 0 0 9px 21px; padding-inline: 3px; line-height: 18px; background: rgb(255 255 255 / .88); }
+
+  .area-net { grid-area: map; z-index: 3; align-self: end; justify-self: end; margin: 0 21px 9px 0; padding-inline: 3px; background: rgb(255 255 255 / .88); }
+
+  .map .leaflet-left .leaflet-control { margin-inline-start: 24px; }
+  .map .leaflet-top .leaflet-control { margin-block-start: 18px; }
+  [data-screen="start"] .map .leaflet-top .leaflet-control { margin-block-start: 24px; }
+}
+@media (min-width: 1200px) and (max-width: 1399px) {
+  [data-screen="open"]:not(.nation-part) .legend ul { columns: 1; }
+  .notice > * { font-size: 14px; }
+  [data-screen="list"] .legend ul { column-gap: 14px; }
+}
+@media (min-width: 1200px) and (max-width: 1279px) {
+  [data-screen="open"] .lower { --nm: 270px; }
+  [data-screen="open"] #list-h small span { display: none; }
+  [data-screen="list"] .legend ul { column-gap: 6px; font-size: 14px; letter-spacing: -.02em; }
+  [data-screen="list"] .legend li { gap: 4px; }
+  [data-screen="list"] .about-b { margin-inline-start: 292px; }
+  [data-screen="list"] .legend .mk { inline-size: 18px; }
+}
+@media (min-width: 1400px) {
+  h1 { font-size: 24px; margin-inline-end: 14px; }
+  .hb-row { flex-basis: 270px; }
+  .controls { position: absolute; inset-block-start: 10px; inset-inline-start: calc(100% - 704px); gap: 16px; }
+}
+/* 低い窓の最初の画面では、全国と高知市の数を図の下へ */
+@media (min-width: 1200px) and (max-height: 799px) {
+  [data-screen="start"] .app {
+    grid-template:
+      "note note note" auto "map bar ." auto "map intro ." auto "map find ." auto "map home ." auto "map sample ." auto
+      "map chart ." minmax(calc(var(--up) + 130px + var(--below)), calc(var(--up) + var(--room, 230px) + var(--below))) "leg facts ." auto "leg src ." auto / minmax(0, 1fr) 640px 24px;
+  }
+  .facts { margin-block-end: 8px; }
+}
+/* 上の段が高くて下の段に 80px 残らないとき（app.js が付ける）：固定をやめて、ページ全体を動かす */
+@media (min-width: 1200px) {
+  body.flow[data-screen="open"] .app { --tall: 164px; block-size: auto; min-block-size: 100dvh; }
+  body.flow[data-screen="open"] .lower { overflow: visible; }
+}
+
+/* ================= 縦の並び（幅 1200px 未満） ================= */
+@media (max-width: 1199px) {
+  :root { --ax: 48px; --axw: calc(100vw - 70px); --below: 62px; }
+  .pc { display: none; }
+  .app { grid-template-columns: minmax(0, 1fr); align-content: start; }
+  .bar, .lower, .hosp, .open, .area, .controls { display: contents; }
+  h1 { grid-area: bar; padding-inline: 16px 4.6em; font-size: 18px; line-height: 44px; white-space: normal; }
+  .view { grid-area: bar; justify-self: end; margin-inline-end: 16px; }
+  .city-d { display: none; }
+  .hb-row { grid-area: hb; display: flex; gap: 8px; padding: 0 16px 4px; }
+  .home-line { flex: 1; padding-inline-start: 10px; }
+  .when-open { padding-inline: 10px; max-inline-size: 50%; overflow: hidden; text-overflow: ellipsis; }
+  .sel { grid-area: sel; display: none; padding: 4px 16px 10px; }
+  .app:has(.when-open[aria-expanded="true"]) .sel { display: flex; }
+  .sel label { flex: 1; min-inline-size: 0; }
+  .sel select { flex: 1; inline-size: 100%; min-inline-size: 0; max-inline-size: none; field-sizing: fixed; }
+  .clock { grid-area: clock; flex-wrap: wrap; gap: 0 8px; padding: 0 16px 10px; }
+  .clock .btn { margin-inline-start: auto; padding-inline: 14px; }
+  .app:has(.home.warn) .clock { padding-block-start: 10px; }
+  [data-t] .clock .notime { display: block; flex-basis: 100%; text-align: end; }
+  .notice > * { display: block; min-block-size: 0; padding: 6px 16px 7px; font-size: 14px; line-height: 20px; }
+  .notice .mk { display: none; }
+
+  [data-screen="list"] .app { grid-template-areas: "bar" "hb" "sel" "note" "home" "head" "leg" "map" "axis" "clock" "lead" "list" "about" "src" "srcm"; }
+  [data-screen="open"] .app { grid-template-areas: "bar" "hb" "sel" "note" "ophead" "map" "chart" "clock" "rides" "before" "leg" "head" "lead" "list" "src" "srcm"; }
+  [data-screen="start"] .app { grid-template-areas: "note" "bar" "intro" "find" "home" "map" "sample" "chart" "leg" "facts" "src" "srcm" "about"; }
+  [data-screen="area"] .app { grid-template-areas: "bar" "note" "areaa" "map" "anet" "srcm" "areab"; }
+
+  .map { block-size: 232px; }
+  .map .leaflet-bar { display: none; }   /* 指の端末は 2 本指で動かす。印と名前を隠さない */
+  .home.busy, .home.warn { padding: 8px 16px; }
+  .home.warn h2 { font-size: 22px; line-height: 30px; }
+  .home.warn h2 + p, .home.warn .small { font-size: 16px; line-height: 24px; }
+
+  /* 家を決めた後の一覧 */
+  .hosp-h { grid-area: head; padding: 2px 16px; }
+  #list-h { font-size: 21px; line-height: 27px; }
+  [data-screen="list"] #list-h { padding-block: 3px 4px; }
+  .hosp-h .link { display: none; }
+  .legend { grid-area: leg; padding: 0 16px 6px; font-size: 14px; line-height: 22px; }
+  .legend ul { display: flex; flex-wrap: wrap; column-gap: 14px; }
+  .legend li { gap: 5px; }
+  .legend .mk { inline-size: 20px; }
+  [data-screen="list"] .legend h2, [data-screen="list"] .legend :is([data-kind="歩いて行ける"], [data-kind="停留所が遠い"], [data-kind="受付なし"]) { display: none; }   /* この 3 つは一覧の下に数と名前で出る */
+  .axis { grid-area: axis; block-size: 110px; }
+  .leave { --tw: 25px; }
+  [data-screen="list"] .leave { grid-area: axis; margin-block-start: 14px; }
+  .list-lead { grid-area: lead; padding-inline: 16px; margin-block-end: 8px; font-size: 14px; line-height: 21px; color: var(--sub); }
+  .list-box { grid-area: list; padding-inline: 16px; }
+  .grp { min-block-size: 38px; }
+  .grp h3 { padding-block: 5px; line-height: 24px; text-wrap: balance; word-break: auto-phrase; }
+  .grp p { display: none; }   /* 同じことを .list-lead に書く */
+  .grp .link { margin-block: -6px 0; }
+  .rows { margin-block-end: 6px; }
+  .row-b { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 8px; padding-block: 4px 6px; }
+  .row-b .mk { margin-block-start: 5px; }
+  .row-b .nf { flex: 1; min-inline-size: 0; min-block-size: 30px; display: flex; flex-wrap: wrap; align-items: center; align-content: center; line-height: 20px; }   /* 名前が長い行だけ、距離が 2 行目の左へ下りる */
+  .row-b .nm { flex: 1 0 auto; max-inline-size: 100%; line-height: 26px; word-break: auto-phrase; }
+  .row-b :is(.np, .fast) { display: inline-block; }
+  .row-b .np { text-decoration: inherit; }   /* 親の下線は inline-block の中に引かれない */
+  .row-b .far { white-space: normal; }
+  .row-b .why { flex-basis: 100%; }
+  .row-b .why b { font-size: 14px; margin-inline-end: 8px; }
+  .row-b .why span { display: inline-block; }
+  .row-b .fast { margin-inline-start: 10px; }
+  .row-b .mini { flex: 0 0 calc(100% + 32px); margin-inline: -16px; }
+  .list-foot > span:first-child:has(button) { flex-basis: 100%; }
+  .list-foot button { white-space: normal; text-align: start; word-break: keep-all; }   /* 折るのは app.js が入れた切れ目 */
+  .list-box .before { margin-block-start: 12px; line-height: 20px; }
+  .about-b { grid-area: about; justify-self: start; margin-inline-start: 16px; }
+  .src { grid-area: src; padding-inline: 16px; }
+  .src > span { display: block; }
+  .src-map { grid-area: srcm; padding-block-end: 14px; }
+  .back-big { display: none; }
+
+  /* 病院を開いた画面 */
+  .op-head { grid-area: ophead; padding-inline: 16px; }
+  #open-h { font-size: 22px; line-height: 44px; }
+  #open-h.long { font-size: 19px; line-height: 25px; padding-block-end: 6px; }
+  .op-name { min-block-size: 44px; }
+  .verdict { gap: 7px; min-block-size: 44px; }
+  .op-v, .ride-h { flex-wrap: wrap; }   /* 文字を大きくした端末で、重なりも、はみ出しもしないように */
+  .verdict, .before-row .link, .about-b { white-space: normal; text-align: start; }
+  .op-v .notime { display: none; }
+  .op-note { line-height: 20px; }
+  .op-note:not(:empty) { padding-block-end: 6px; }
+  [data-screen="open"] .map { block-size: 258px; }
+  .day-chart { grid-area: chart; z-index: 3; margin-block-start: 16px; }   /* 右の縁から来る病院の線より上（「病院にいる間」の太い線が隠れない） */
+  [data-screen="open"] .clock { padding-block-start: 5px; }
+  .day-chart > svg, .axis > svg { position: static; display: block; }
+  [data-screen="open"] .leave { grid-area: chart; align-self: end; margin-block-end: calc(var(--below) - 22px); }
+  .rides { grid-area: rides; padding-inline: 16px; }
+  .ride { border-block-start: 1px solid var(--line); padding-block: 8px 12px; }
+  .ride-h h3 span { margin-inline-start: 10px; }
+  .legs { margin-block: 2px 4px; line-height: 27px; }
+  .before-row { grid-area: before; padding: 4px 16px 8px; line-height: 20px; }
+  .before-row .link { font-size: 14px; color: var(--navy); }
+  [data-screen="open"] .legend { border-block-start: 2px solid var(--navy); padding: 10px 16px 12px; white-space: normal; }
+  [data-screen="open"] .legend h2, [data-screen="open"] #list-h { font-size: 18px; line-height: 28px; }
+  [data-screen="open"] .legend ul { display: grid; gap: 4px 0; }
+  [data-screen="open"]:not(.nation-part) .legend ul { grid-template-columns: 188px 1fr; }
+  [data-screen="open"] .hosp-h { padding-block-end: 0; color: var(--navy); }
+  [data-screen="open"] #list-h small { display: none; }
+  [data-screen="open"] :is(.grp, .list-foot, .list-note, .about-b, .list-box .before) { display: none; }
+  [data-screen="open"] .back-big { display: block; inline-size: 100%; block-size: 48px; margin-block: 10px 14px; border-color: var(--navy); color: var(--navy); }
+
+  /* 最初の画面 */
+  [data-screen="start"] :is(.hb-row, .controls, .leave, .axis, .hosp) { display: none; }
+  [data-screen="start"] h1 { font-size: 24px; line-height: 40px; padding-block-start: 6px; }
+  [data-screen="start"] .view { margin-block-start: 4px; }
+  .intro { padding-inline: 16px; line-height: 23px; }
+  .find { padding: 0 16px; }
+  .find-l { block-size: 32px; padding-block: 6px 4px; line-height: 22px; }
+  .find-what { display: none; }
+  .find-row { gap: 6px; padding-inline-start: calc(max(88px, var(--city)) + 6px); }
+  #q { block-size: 48px; padding: 0 8px; }
+  .find-row .btn { inline-size: 60px; padding: 0; }
+  [data-screen="start"] .city-d { display: block; grid-area: find; z-index: 7; justify-self: start; inline-size: max(88px, var(--city)); block-size: 48px; margin: 32px 0 0 16px; }
+  .here-row { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; margin-block: 6px; font-size: 14px; }
+  .here-row .btn { font-size: 16px; padding-inline: 10px; }
+  .here-row .s-hint { flex: 1 1 112px; line-height: 18px; }   /* 「押すと試せます。」の 1 行 */
+  .here-row .s-hint span { display: inline-block; }
+  .here-row .s-hint .pc { display: none; }
+  .here-row .s-hint.small { flex-basis: 100%; line-height: 20px; }
+  [data-screen="start"] .map { block-size: 219px; }
+  .samples { block-size: 219px; }
+  .samples button { font-size: 14px; line-height: 19px; padding: 0 2px; }
+  .samples :not(.bare) > b > .ie, .samples .tk { display: none; }
+  .samples .hs { scale: .62; }
+  .samples .bare { block-size: 44px; font-size: 15px; }
+  .samples .own .hs { scale: .9; }
+  .samples .bare .dn { margin-inline-start: 2px; font-size: 14px; }
+  .sample:not([hidden]) ~ .day-chart { min-block-size: 250px; }   /* 図は読み込みの後に入る。下の行が動かないように空けておく */
+  .sample { position: relative; padding: 8px 24px 0; }
+  .sample-t { font-size: 14px; line-height: 20px; }
+  #sample-h { display: inline; font-size: 14px; color: var(--navy); text-decoration: underline 1px; text-underline-offset: 3px; }
+  .sample .link { position: absolute; inset: -6px 24px auto; min-block-size: 44px; inline-size: calc(100% - 48px); }   /* 見出しの 1 行を押すと開く */
+  .sample .link span { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+  .sample .verdict > :not(.cond), .sample .key { display: none; }   /* 判定は地図の印と図で分かる */
+  .sample .verdict { display: inline; min-block-size: 0; }
+  .sample .verdict .cond { font-size: 14px; margin: 0; }
+  #sample-body { display: inline; }
+  .sample-t { display: inline-block; margin-inline-end: 8px; }
+  [data-screen="start"] .legend h2 { display: none; }
+  [data-screen="start"] .netleg { display: none; }
+  .facts { padding-inline: 16px; font-size: 14px; line-height: 20px; color: var(--sub); }
+  [data-screen="start"] .src-map { padding-block-end: 0; }
+  [data-screen="start"] .about-b { margin-block-end: 6px; }
+
+  /* 地区ごと */
+  .area-a { grid-area: areaa; padding: 2px 16px 10px; }
+  .area-b { grid-area: areab; padding: 6px 16px 16px; }
+  .area-b > .src { padding: 0; }
+  .area-net { grid-area: anet; padding: 8px 16px 0; }
+  .area-pop { inset: auto auto 12px 12px; }
+  .area-pop.alt { inset: 12px 12px auto auto; }
+  .area h2 { font-size: 22px; line-height: 34px; }
+  .area-lead { margin: 0; font-size: 16px; line-height: 24px; }
+  [data-screen="area"] .map { block-size: min(110vw, 62dvh); }
+  [data-screen="area"] .src-map { padding-block: 4px 0; }
+  .area-l legend span { display: block; margin: 0; line-height: 20px; padding-block-end: 4px; }
+  .area-l label { padding-inline: 10px; }
+  .area-l label:has(:checked) { padding-inline: 9px; }
+}
+@media (min-width: 700px) and (max-width: 1199px) {
+  :root [data-screen] .map, [data-screen="start"] .samples { block-size: 340px; }
+  :root [data-screen="area"] .map { block-size: 62dvh; }
+  .map .leaflet-bar { display: block; }
+  .rides { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; }
+}
+@media (max-width: 599px) {
+  .area-l label { flex-wrap: wrap; padding: 6px 8px; gap: 0 4px; }
+  .area-l label:has(:checked) { padding-inline: 7px; }
+  .area-l label span { flex-basis: 100%; margin: 0; }
+  .area-th, .area-legend li { column-gap: 8px; grid-template-columns: 24px 88px minmax(0, 1fr) 52px; }
+  .area-th { grid-template-columns: 120px minmax(0, 1fr) auto; padding-block-start: 16px; font-size: 14px; }
+  .area-legend small { grid-column: 2 / -1; }
+}
+@media (max-width: 383px) {
+  [data-screen="open"]:not(.nation-part) .legend ul { grid-template-columns: 1fr; }
+}
+@media (max-width: 379px) {
+  [data-screen="start"] h1 { font-size: 20px; }
+  .intro { font-size: 14px; }
+}
+@media (max-width: 349px) {
+  .op-name { flex-wrap: wrap; gap: 0 12px; }   /* 長い病院名を、「病院の情報」の幅のために途中で折らない */
+  [data-screen="start"] h1 { font-size: 18px; }
+  .find-l { flex-wrap: wrap; gap: 0 8px; block-size: 52px; }
+  [data-screen="start"] .city-d { margin-block-start: 52px; }
+  .clock > label { font-size: 15px; }
+  .home-line .hb-l { display: none; }
+  .home-line { padding-inline-start: 6px; }
+  .home-line b { margin: 0; }
+  .home-line button, .when-open { padding-inline: 6px; }
+  .clock .btn { padding-inline: 4px; }
+  .here-row .btn { padding-inline: 6px; }
+  .row-b .fast { margin-inline-start: 6px; }
+  .verdict .long-w { display: none; }   /* 「往復できる」の「できる」 */
+}
+
+/* 家の近くに停留所が無いときは、往復できる院の数と時刻の図を出さない */
+.app:has(.home.warn) :is(.leave, .axis, .hosp-h, .list-lead) { display: none; }
+[data-screen="list"] .app:has(.home.warn) .legend h2 { display: block; font-size: 18px; line-height: 27px; }
+/* 画面の形ごとに使わない物 */
+body:not([data-screen="start"]) :is(.intro, .find, .samples, .facts, .sample) { display: none; }
+body:not([data-screen="open"]) .open { display: none; }
+body:not([data-screen="area"]) :is(.area, .area-pop) { display: none; }
+[data-screen="open"] :is(.home, .axis), [data-screen="list"] .day-chart { display: none; }
+[data-screen="area"] :is(.hb-row, .controls, .home, .day-chart, .leave, .axis, .lower, .ties) { display: none; }
+
 @media (prefers-reduced-motion: reduce) { .map-hint { transition: none; } }
-.list-note { margin: .2rem 0 .6rem; color: var(--ink-2); }
-.item .vlabel { color: var(--ink); font-weight: 600; }   /* 一覧の判定の言葉（11/23） */
-.map-cap { background: rgb(255 255 255 / .85); color: #222; padding: 2px 6px; border-radius: 4px; font-size: .8rem; }
-@media (prefers-color-scheme: dark) { .map-cap { background: rgb(20 20 20 / .85); color: #eee; } }
-/* 市の切り替えと、熊本市（試し）の注意（11/23、試し B）。熊本市では高知市だけのもの（地区ごと・冒頭の数字）を出さない。見本の家は app.js が見本のある市だけ出す（12/10） */
-.city { border: 1px solid var(--line); border-radius: 8px; padding: .3rem .8rem .5rem; margin: 0 0 .9rem; display: flex; flex-wrap: wrap; gap: 0 1.2rem; accent-color: var(--accent); }
-.city legend { font-size: .85rem; color: var(--ink-2); padding: 0 .3rem; }
-.city .city-trial { flex-basis: 100%; font-size: .8rem; color: var(--ink-2); margin-block-start: .3rem; }   /* 試しの市の見出し（11/24 夜）。名前の並びの前で行を替える */
-.city label { display: inline-flex; align-items: center; gap: .4rem; min-block-size: var(--target-size); cursor: pointer; }
-.city input { inline-size: 1.1rem; block-size: 1.1rem; margin: 0; }
-.trial { margin: 0 0 .9rem; padding: .55rem .8rem; border-radius: 8px; background: var(--page); border: 1px solid var(--line); border-inline-start: 4px solid var(--warn); }
-.trial p { margin: 0 0 .4rem; }
-.trial p:last-child { margin-block-end: 0; }
-.trial[hidden] { display: none; }
-.trial.plain { border-inline-start: 1px solid var(--line); padding-block: .35rem; }   /* 11/25 追記 12：名前を出す市は注意の色の帯を付けない（一部の層だけ帯を残す） */
-.trial.plain details { margin: 0; }
-body.city-kumamoto #view, body.city-kumamoto #area, body.city-kumamoto #headline { display: none; }
-body.city-nation #view, body.city-nation #area, body.city-nation #headline { display: none; }
-/* ほかの市区町村（試し）の一覧（11/23 夜）。3 つ目を選んだときか全国の束の画面のときだけ出す */
-.city .city-pick { flex-basis: 100%; font-weight: 600; cursor: default; }
-.city .city-pick[hidden] { display: none; }
-.city .city-pick select { flex: 1 1 10rem; inline-size: 10rem; min-inline-size: 0; max-inline-size: 22rem; }   /* 幅を決めておかないと、一覧の長い文字でスマホの横がはみ出す */
-
-/* 「乗換」の印（11/25）：2 文字が入るよう横長の枠にする。高さは丸い印と同じ（1.6em×.95 ＝ 2em×.76）。
-   地図の点は 34px の枠に収める（11.2px の 2 文字＋余白で約 33px）。受付の情報が無い病院の灰色の点は丸のまま */
-.badge.v-0t { font-size: .76em; block-size: 2em; inline-size: auto; min-inline-size: 2em; padding-inline: .3em; border-radius: 1em; letter-spacing: -.04em; }
-.marker-wrap .badge.v-0t { font-size: 11.2px; }
-.marker-wrap.dim .badge.v-0t { padding-inline: 0; min-inline-size: 0; border-radius: 50%; }
-/* 右の欄の文字を減らす（11/25、「文字が多くてびっくりする」と言われた）：見出しの条件は小さく、乗り方の手順・例の決め方・探し方のこつは .more-opts で畳む */
-.item .body h3 .h-cond { font-weight: 400; }
-.opt .legs-d { margin: .1rem 0 0; }
-.opt .legs-d > summary { font-size: .88rem; padding-block: .3rem; }
-.item .body .more-opts > summary { font-size: .9rem; }
-.find .find-more { margin: 0 0 .4rem; }
-.find .find-more > summary { font-size: .88rem; font-weight: 600; padding-block: .2rem; }
-.find #find-help { margin-block-end: 0; }
-
-/* 11/28 回 6：結果の枠は家を決めると画面の上へ動かす（F2。上に少し余白）。病院を開いた中の先頭の答え（F3）・家が無いときの案内（F8）・位置の情報なし（F6） */
-.quick, #list-h { scroll-margin-block-start: .5rem; }
-.item .body .answer { margin: .3rem 0 .6rem; padding: .45rem .7rem; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); border-inline-start: 4px solid var(--accent); color: var(--ink); }
-.item .body .answer p { margin: .1rem 0; }
-.item .body .need-home { padding: .45rem .7rem; border-radius: 8px; border: 1px solid var(--line); border-inline-start: 4px solid var(--accent); background: var(--surface); }
-.v-nopos { background: transparent; color: var(--neutral); box-shadow: 0 0 0 1.5px var(--neutral); }
-
-/* 11/28 回 7：スマホで探す欄の下の端を画面に入れる（R1）・PC の冒頭の数字は 1 文目と「地区ごとに見る」だけ出し、続きは押して開く（R2）・
-   一覧の家の 1 行（R5）・札の行きと帰りの時刻（R6）・開いた病院の末尾の「閉じる」（R7） */
-.find-what { font-weight: 600; }
-@media (max-width: 860px) {
-  .panel { padding-block-start: .75rem; }
-  .intro h1 { margin-block-end: .25rem; }
-  .intro p { margin-block-end: .6rem; }
-  .city { margin-block-end: .6rem; padding-block-end: .3rem; }
-  .find-what { font-size: .85rem; }
+/* 強制配色：図と地図は色で読むので、白い地ごと元の色のまま。印は輪郭も形も持っている */
+@media (forced-colors: active) {
+  .day-chart, .axis, .mk, .key svg { background: #fff; }
+  .row-b .mini { background: linear-gradient(#fff 0 0) 0 5px / 100% calc(100% - 5px) no-repeat; }   /* 上の 5px は病院名の行に重なる余白 */
+  .area-legend :is(.sw, .val i) { outline-color: CanvasText; }
+  .steps button { border: 1px solid ButtonText; }
+  .mk { border-radius: 50%; }
+  .btn.main, .near-btn { border: 2px solid ButtonText; }
 }
-.hl-more-btn { display: none; }
-@media (min-width: 861px) {
-  #headline:not(.hl-open) .hl-rest { display: none; }
-  .hl-more-btn { display: inline-block; }
-  .headline { margin-block-end: .6rem; }
+/* 縦の並びでは、地図から来る線が図の下（z-index 2）を通るので、図の白い地はさらに下に敷く */
+@media (forced-colors: active) and (max-width: 1199px) {
+  .day-chart { background: none; }
+  .app:has(.day-chart > svg)::before { content: ""; grid-area: chart; background: #fff; forced-color-adjust: none; }
 }
-.home-line { margin: .2rem 0 .4rem; color: var(--ink); }
-.home-line .link-btn { margin-inline-start: .4rem; }
-.item .sub .tm { color: var(--ink); font-weight: 700; }
-.list-note p { margin: 0 0 .3rem; }
-.list-note .more-opts { margin: 0; }
-.list-note .more-opts > summary { font-size: .88rem; padding-block: .3rem; }
-.close-row { margin: 0 .8rem .8rem; }
-.close-btn { font: inherit; font-size: .9rem; min-block-size: var(--target-size); padding: 0 .9rem; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); }
-.close-btn:hover { border-color: var(--accent); }
-.item .body .ex-d > summary .h-cond { font-weight: 400; }
+@media print {
+  .app, [data-screen] .app { block-size: auto; min-block-size: 0; }
+  .lower, .list-box, .area { overflow: visible !important; }
+  .day-chart, .axis, .mini, .mk, .map, .ties, .sw, .val i, .samples { print-color-adjust: exact; }
+  /* 紙の幅は画面と違い、地図と、図へつなぐ線は描き直せないので、図と乗り方だけを刷る */
+  .leave, .steps, .btn:not(.when-open), .link:not([data-more]), .find, .map, .ties, .samples, .src-map, .axis, [data-screen="open"] .hosp { display: none !important; }
+  .row-b .mini { flex-basis: 100%; margin-inline: 0; }   /* 画面の端まで出す分を戻す */
+  .day-chart > svg, .mini > svg { max-inline-size: 100%; block-size: auto; }
+  .row, .ride, .day-chart { break-inside: avoid; }
+}
