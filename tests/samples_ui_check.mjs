@@ -1,7 +1,8 @@
 // 見本の家（docs/見本の家.md、12/10）の画面の検査。site/ を手元で配り、市ごとに見本のボタンを読んで押す。
 // 使い方: PLAYWRIGHT_MODULE=<playwright の index.mjs> node tests/samples_ui_check.mjs
 // - 名前を出す 10 市：ボタンが site/samples.js の 2 つ（名前も同じ並び）で、押すと家が置かれ、病院の判定が地図の一覧に出る。
-// - 高知市：ボタンは今までの 5 つ（名前も同じ）。
+// - ボタンの字は「家の名と 1 日の便の数」なので、見本の名前は読み上げの名前（aria-label）の「見本の家：」から「。」までで比べる。
+// - 高知市：ボタンは家の場所の 4 つ。時刻つきの見本「土佐山・15 時に出る」は、土佐山の家を開いた後の知らせから 15:00 にできる。
 // - 名前を出していない市区町村（例 魚津市）：見本の家の欄は出ない。
 // - 10 市：1 つ目の見本で一覧の先頭の病院を開くと、時刻の注記が「事業者の Web の時刻表と 10 区間を照らし」になっている。
 // - 熊本市・全国の束の「今は高知市だけです」の文：見本のある市では見本の家を挙げず、見本の無い市区町村では挙げる。
@@ -14,7 +15,7 @@ const SITE = join(dirname(fileURLToPath(import.meta.url)), "..", "site");
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const src = readFileSync(join(SITE, "samples.js"), "utf8");
 const BY = JSON.parse(src.slice(src.indexOf("{", src.indexOf("SAMPLES_BY_CITY")), src.lastIndexOf("}") + 1));
-const KOCHI = ["土佐山・15 時に出る（帰りが早い）", "はりまや橋（中心部）", "長浜（南）", "土佐山（北の山あい）", "春野町西分（バス停が遠い）"];
+const KOCHI = ["はりまや橋（中心部）", "長浜（南）", "土佐山（北の山あい）", "春野町西分（バス停が遠い）"];
 
 const PORT = 18834;
 const server = spawn("python3", ["-m", "http.server", String(PORT), "--bind", "127.0.0.1", "--directory", SITE], { stdio: "ignore" });
@@ -36,7 +37,7 @@ for (const c of CASES) {
   await page.waitForTimeout(2000);
   const buttons = page.locator(".samples button");
   const visible = await page.locator(".samples").isVisible().catch(() => false);
-  const got = visible ? (await buttons.allTextContents()).map((s) => s.trim()) : [];
+  const got = visible ? await buttons.evaluateAll((bs) => bs.map((b) => /^見本の家：(.+?)。/.exec(b.getAttribute("aria-label") ?? "")?.[1])) : [];
   const probs = [];
   if (JSON.stringify(got) !== JSON.stringify(c.labels)) probs.push(`ボタン ${JSON.stringify(got)}（期待 ${JSON.stringify(c.labels)}）`);
   // 「今は高知市だけです」の 1 文（#city-data）：見本のある市では「見本の家」を挙げない。見本の無い市区町村では挙げる
@@ -46,21 +47,30 @@ for (const c of CASES) {
     if (!about.includes("今は高知市だけです")) probs.push("「今は高知市だけです」の文が無い");
     else if (says !== !c.labels.length) probs.push(`「今は高知市だけです」の文の見本の家（${says ? "挙げている" : "挙げていない"}）`);
   }
+  if (!c.hash && !probs.length) {
+    await buttons.nth(KOCHI.findIndex((s) => s.startsWith("土佐山"))).click();
+    await page.locator("#late-note [data-at]", { hasText: "15 時に出る" }).click({ timeout: 5000 }).catch(() => probs.push("土佐山の家に「15 時に出る」の知らせが無い"));
+    const t = await page.locator("#time").inputValue();
+    if (t !== "15:00") probs.push(`「15 時に出る」の後の時刻「${t}」`);
+  }
   if (c.click && !probs.length) {
     for (let i = 0; i < got.length; i++) {
+      if (i) await page.locator("[data-tofind]").first().click();   // 見本のボタンは最初の画面だけにある。「変える」で戻る
       await buttons.nth(i).click();
       await page.waitForTimeout(1500);
       const home = ((await page.locator("#home").textContent().catch(() => "")) || "") + " " + ((await page.locator("#home-line").textContent().catch(() => "")) || "");
-      const rows = await page.locator("#list details").count();
+      const rows = await page.locator("#list .row-b").count();
       const summary = ((await page.locator("#summary").textContent().catch(() => "")) || "").trim();
       if (/の外です/.test(home) || !home.includes(got[i].replace(/（.*$/, ""))) probs.push(`${got[i]}：家の欄「${home.slice(0, 80)}」`);
       if (!rows || !summary) probs.push(`${got[i]}：病院の一覧が出ない（行 ${rows}・数「${summary}」）`);
       // 1 つ目の見本で、一覧の（歩いて行ける病院を除いた）先頭の病院を開き、時刻の注記が照らした市の文か（docs/時刻表の照合_10市.md）
       if (i === 0 && rows) {
         // 歩いて行ける病院には経路の注記が出ないので、それ以外の先頭を開く
-        await page.locator("#list details").filter({ hasNotText: "歩いて行ける" }).first().locator("summary").click();
+        await page.locator("#list .row-b").filter({ hasNotText: "歩いて行ける" }).first().click();
+        await page.locator("[data-hinfo]").click();   // 時刻の注記は「病院の情報」の乗り方の手順にある
         await page.waitForTimeout(1500);
-        const det = (await page.locator("#list details[open]").first().textContent().catch(() => "")) || "";
+        const det = (await page.locator("#hinfo").textContent().catch(() => "")) || "";
+        await page.keyboard.press("Escape");
         if (!det.includes("事業者の Web の時刻表と 10 区間を照らし")) probs.push(`${got[i]}：開いた病院の時刻の注記が照らした市の文でない（「${det.slice(0, 60)}…」）`);
       }
     }

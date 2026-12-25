@@ -1,14 +1,21 @@
 // バスで通える病院マップの画面（11/24 夜に作品名の（仮）と画面の「試作」を外した）。見本の家は停留所のまとまり（groups.json）の位置。計算は calc.js（Python の home_compose.py と同じ式）、表は data/。
-import { VERDICTS5, compose, hospitalVerdictAt, windowsFor, bestByRides, fmt, hm, pointInRing, distM, walkSec } from "./calc.js";
-import { prepTT, nowArrivals, latestLeave, exampleVisit, fewestRides, earliestReturn, NO_TRANSFER, jstNow, weekdayOf, mdw } from "./now.js";
+import { VERDICTS5, compose, homeStops, hospitalVerdictAt, windowsFor, bestByRides, fmt, hm, pointInRing, distM, walkSec } from "./calc.js";
+import { prepTT, nowArrivals, latestLeave, exampleVisit, fewestRides, earliestReturn, soonerGo, soonerBack, NO_TRANSFER, jstNow, weekdayOf, mdw } from "./now.js";
 import { isPostal } from "./find.js";
 import { prepTowns, addrFind } from "./addr.js";
 import { jpFind } from "./addr_jp.js";
 import { prepCityTowns, townFind } from "./addr_town.js";
 import { composeTT } from "./day.js";
 import { loadShapes, cutLeg } from "./shape.js";
+import { network, departures } from "./net.js";
 import { prepBurden, burdenTimes } from "./burden.js";
 import { SAMPLES_BY_CITY } from "./samples.js";
+import { dayTables, dayRow, rowTrips, tripFit, arriveFrom, kindsByTime } from "./trips.js";
+import { dayModel, rideStops } from "./day_model.js";
+import { mark, markG } from "./marks.js";
+import { span, timeX, hourLabels, dayChart, miniChart } from "./day_view.js";
+import { sizes, house, fitOpen, fitStart, startHeight, samplePlates, fitPhone, fitList, link, drops, listDrop, routeLines, transfers, edges, nearby, placeNames, townNames } from "./map_view.js";
+import { place, kindWord, rowWord, owner, rideRows, arriveOf, offRow, moreTrips, goWords, soonerWords, deptWords, backWords, realHome, pastWords, split2, brief, why, stateWords, leaveWords, chartLabel, timeText, stepLabel, numbers, groups, farWords, foot } from "./words.js";
 
 const L = window.L;
 // 市（11/23、試し B）：# に「kumamoto」（#kumamoto だけでも、#kumamoto&lat=… でも）があれば熊本市（試し）。それ以外は高知市で、
@@ -31,27 +38,16 @@ let CITY_NAME = CITY === "kumamoto" ? "熊本市" : NATION ? "この市区町村
 if (CITY === "kumamoto") document.body.classList.add("city-kumamoto");
 if (NATION) document.body.classList.add("city-nation");   // 高知市だけのもの（地区ごと・冒頭の数字）を隠すのは熊本市と同じ。見本の家は samples.js にある市だけ出す（12/10）
 const SAMPLES = [
-  // 時刻つきの見本（11/22 夜）：土佐山から 15 時に出ると、帰りのバスが早く終わるので内科の 22 院が「滞在が短ければ」になる。
-  // 見直しで「5 段の真ん中（○・△）が一度も出ない」と挙がった。11/24 夜に先頭へ（試作 V1）
-  { label: "土佐山・15 時に出る（帰りが早い）", lat: 33.634663, lon: 133.528699, t: "15:00" },
   { label: "はりまや橋（中心部）", lat: 33.559394, lon: 133.543262 },
-  { label: "長浜（南）", lat: 33.502108, lon: 133.545079 },
-  { label: "土佐山（北の山あい）", lat: 33.634663, lon: 133.528699 },
+  { label: "長浜（南）", lat: 33.502108, lon: 133.545079, to: "高知医療センター" },   // to＝最初の画面に結果を出す病院
+  // t＝家を開いた後の知らせで勧める時刻：土佐山から 15 時に出ると、帰りのバスが早く終わるので内科の 22 院が「滞在が短ければ」になる
+  // （ほかの見本では、滞在が短ければ・片道だけが一度も出ない）
+  { label: "土佐山（北の山あい）", lat: 33.634663, lon: 133.528699, t: "15:00" },
   { label: "春野町西分（バス停が遠い）", lat: 33.5102, lon: 133.4955 },   // 町字の代表点。500m 以内に標柱が無い例（11/22、見直しで対比を求められた）
 ];
-const KIND = {
-  "乗り換えなしで往復": { cls: "v-0", glyph: "◎" },
-  "乗り換えれば往復": { cls: "v-0t", glyph: "乗換" },   // 11/25：「乗」は住民役が「乗れる」と読んだので、駅の案内と同じ「乗換」に
-  "滞在が短ければ": { cls: "v-1", glyph: "○" },
-  "片道だけ": { cls: "v-2", glyph: "△" },
-  "行けない": { cls: "v-3", glyph: "×" },
-  "歩いて行ける": { cls: "v-walk", glyph: "歩" },
-  "停留所が遠い": { cls: "v-far", glyph: "―" },
-  "受付は終わり": { cls: "v-none", glyph: "終" },
-  "受付なし": { cls: "v-none", glyph: "" },
-  "未設定": { cls: "v-unset", glyph: "" },
-  "位置の情報なし": { cls: "v-nopos", glyph: "―" },
-};
+const samples = () => (CITY === "kochi" ? SAMPLES : SAMPLES_BY_CITY[CITY] || []);
+const demoHome = () => samples().find((s) => s.to) ?? samples()[0];   // 最初の画面に結果を出す見本の家
+const sampleName = (s) => ({ name: s.label.replace(/（.*$/, ""), sample: true, t: s.t });
 // 位置の情報が無い病院（11/28 回 6 の F6）：全国の束で 4,251 院中 82 院、医療情報ネットに座標が無く (0, 0) になっている。
 // 判定の前に「位置の情報なし」にし、地図に印を置かず、一覧の末尾に回す（計算は変えない。束の作り直しで住所から位置を出すのは次の周以降）
 const noPos = (h) => !h.lat || !h.lon;
@@ -108,15 +104,22 @@ const TT_CHECKED = { "06201": [10, 10], "23100": [10, 10], "24201": [10, 10], "3
 const ttChecked = () => (KUMA ? TT_CHECKED[closureCode()] : null);   // 熊本市・全国の束の市区町村コード（高知市は使わない）
 // 候補・選択に添える層の言葉
 const layerText = (e) => (e[2] === "part" ? "判定あり（一部のデータ）" : "判定あり");   // 11/25 追記 12：「試し」を外す
-const ORDER = ["歩いて行ける", ...VERDICTS5, "停留所が遠い", "受付は終わり", "受付なし", "未設定", "位置の情報なし"];   // 歩いて行ける病院を先頭に（11/22、56 番目に埋もれていた）
+const ORDER = ["歩いて行ける", ...VERDICTS5, "停留所が遠い", "未設定", "受付は終わり", "受付なし", "位置の情報なし"];   // 歩いて行ける病院を先頭に（11/22、56 番目に埋もれていた）
 
 // day は曜日（受付の枠を引く）。date は日付（tt.json の同じ便の日のどれか、曜日だけで見るときは null）。
 // t は家を出る時刻（その日の 0 時からの秒、決めないときは null）。nowArr は t に出たときの病院ごとの a・a1
 const state = {
-  base: null, ring: null, tt: null, home: null, comp: null, day: "水", dept: "内科", sel: null, detail: new Map(),
+  base: null, ring: null, tt: null, home: null, homeName: null, nearFrom: null, comp: null, day: "水", dept: "内科", sel: null,
   date: null, t: null, reason: null, nowArr: null, nowKey: "",
   userWhen: false,   // 日付・曜日・時刻を自分で選んだとき true。そのときだけ # に残す（開き直すと今の時刻になるように）
   burden: null, burdenP: null, bt: null, btKey: "",   // 片道 最短（data/burden.json、家を置いて内科のときに初めて読む）と家ごとの値
+  tables: null, dayKey: "", ends: [6, 22], rounds: null,   // 便の表（家ごと）と、軸の端（時）・時刻ごとの往復できる院の数（曜日・診療科ごと）
+  edge: null,        // 市の境の線
+  net: null,         // 路線網の、太さの段ごとの折れ線（高知市だけ）
+  rows: [], names: [], towns: [], marks: [],   // 1 院ごとの判定と便・病院の呼び名・地図に置く町の名前・いま地図に出ている印
+  listed: new Set(), more: new Set(), listAt: [0, 0],   // 一覧に出している院・「ほかの N 院」を開いた段・病院を開く前のスクロール位置
+  demo: undefined, demoP: null,   // 最初の画面の見本（計算の前は undefined、出さない市は null）と、その計算
+  seek: false, moved: false, chart: null, model: null, step: null,   // 探す欄に戻っている・地図を動かした・図の寸法・途中の停留所と経路・1本前と1本後で替えた便
 };
 const $ = (id) => document.getElementById(id);
 // 出典の頁（12/9 夜に利用条件を読んだ。国土数値情報の P11 2022・N03 2025 は CC BY 4.0 で出典に当該ページの URL、ナビイは PDL1.0）
@@ -132,18 +135,13 @@ const NAVII_CREDIT = () => `厚生労働省「医療情報ネット（ナビイ�
 const N03_CREDIT = (detail) => `「国土数値情報（行政区域データ）」（国土交通省、${extLink(SRC.ksjN03)}、${extLink(SRC.ccby, "CC BY 4.0")}）${detail}を加工して作成`;
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const minutes = (sec) => Math.max(1, Math.round(sec / 60));
-// 着く時刻と受付の締めの差を、画面に出す分（秒は切り捨て）どうしで数える（11/23、見直し役「16:30 に着くのに締め 16:30 の約 1 分前」）
-const marginText = (arrive, end) => {
-  const d = Math.floor(hm(end) / 60) - Math.floor(arrive / 60);
-  return d <= 0 ? `着くのは受付の締めと同じ ${fmt(arrive)}` : `着くのは受付の締めの ${d} 分前`;
-};
-const TIGHT_S = 10 * 60;   // 受付の締めの何秒前より後に着くと「間に合わないことがある」と書くか（11/22 深夜、結果を見る前に決めた）
-
 // ---------- 地図 ----------
 // 指で触るだけの端末（スマホ・タブレット）では、1 本指でなぞるとページが動き、地図は 2 本指で動かす（11/23、住民役「1 本指でなぞると
 // 地図が動いてページが動かない」）。Leaflet は dragging を切ると touch-action が pan-x pan-y になり、2 本指のつまみで寄せ・動かしができる
 const TOUCH_ONLY = matchMedia("(pointer: coarse)").matches && !matchMedia("(any-pointer: fine)").matches;
-const map = L.map("map", { zoomControl: true, dragging: !TOUCH_ONLY });
+const map = L.map("map", { zoomControl: false, dragging: !TOUCH_ONLY, zoomSnap: 0, zoomAnimation: false });   // 縮尺は図に合わせて半端な値になる。上に描く線と一緒に動かすので、寄せる動きは付けない
+L.control.zoom({ zoomInTitle: "拡大", zoomOutTitle: "縮小" }).addTo(map);
+map.on("popupopen", ({ popup }) => popup.getElement().querySelector(".leaflet-popup-close-button")?.setAttribute("aria-label", "閉じる"));
 // 全国の束は位置を読んでから境界に合わせる（それまで地図は空）
 if (!NATION) map.setView(KUMA ? [32.8031, 130.7079] : [33.5597, 133.5311], KUMA ? 12 : 13);
 const TILE_ATTR = '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイル</a>';
@@ -185,46 +183,204 @@ function packTiles(indexUrl) {
   });
   return new Pack({ maxZoom: 18, minZoom: 9, attribution: `${TILE_ATTR}（この写しに同梱）` });
 }
-const layers = { hosp: L.layerGroup().addTo(map), home: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map) };
-const markers = new Map();
+// ---------- 淡い地図のすぐ上に敷く物（高知市だけ） ----------
+// 経路と印の下の、路線網と地区の塗り。最初の画面のほかは、路線網を経路より目立たない淡い色にし、地区ごとの画面では塗りの上に白で描く
+map.createPane("under").style.zIndex = 300;
+const under = L.layerGroup().addTo(map), underCanvas = L.canvas({ pane: "under" });
+const NET = {
+  start: [["#B4C2D6", 1.4], ["#97ABC8", 2], ["#7390B8", 3], ["#4A6FA3", 4.6], ["#1F4A86", 7]],
+  route: [["#CBD5E3", 1.2], ["#B9C6D9", 1.8], ["#9FB1CB", 2.8], ["#8199BC", 4.4], ["#6381AC", 6.6]],
+  area: [["#fff", 0.7], ["#fff", 0.9], ["#fff", 1.3], ["#fff", 2], ["#fff", 3]],
+};
+const netLines = (name, k) => (state.net ?? []).map((lines, i) => L.polyline(lines, { renderer: underCanvas, interactive: false, color: NET[name][i][0], weight: NET[name][i][1] * k }));
+let underNow = "";
+function drawUnder() {
+  const scr = screenNow(), phone = !PC.matches, name = scr === "start" || scr === "area" ? scr : "route";
+  $("netleg").hidden = !state.net || scr !== "start";
+  $("area-net").hidden = !state.net || scr !== "area";
+  const key = [name, phone, !!state.net, scr === "area" && area.data && area.L].join();
+  if (key === underNow) return;
+  underNow = key;
+  under.clearLayers();
+  for (const q of scr === "area" ? areaLayers(phone) : netLines(name, !phone ? 1 : name === "start" ? 0.7 : 0.8)) q.addTo(under);
+}
+// 路線網は、画面が出てから読んで数える
+async function addNet() {
+  await painted();
+  const P = await loadShapes();
+  if (!P) return;
+  await painted();
+  state.net = network(P);
+  drawUnder();
+}
 
-// 地図を押したとき：マウスではそのまま家にする。指で触るだけの端末では「ここを家にする」を出し、押したときだけ家にする
-// （11/23、住民役「1 回押すと家が移る」。なぞるつもりで触れても家が動かないように）。家を直すタップでは地図を動かさない
-map.on("click", (e) => {
-  // 地区ごとの表示で、塗った地区の外を押したとき（地区を押したときは吹き出しが出て、ここへは来ない）。何も出ないと押せていないように見える
-  // （11/28 回 7 の R8、家族役が山あいの橙のマスの間の白い所を押して「何も出ない」）
-  if (state.view === "area") {
-    const inCity = state.ring && pointInRing(e.latlng.lng, e.latlng.lat, state.ring);
-    L.popup({ maxWidth: 260 }).setLatLng(e.latlng).setContent(`<div class="area-pop"><p class="small">${inCity
-      ? "ここは人の住む地区（国勢調査で人口のある 250m 四方）ではないので、色を塗っていません。色の付いたマスを押すと、その地区の数が出ます。"
-      : `${CITY_NAME}の外です。地区ごとの表示は${CITY_NAME}の中だけです。`}</p></div>`).openOn(map);
-    return;
+// ---------- 地図の上に描く物 ----------
+// 印・経路・名前・つなぎの線は、地図と同じ大きさの SVG 1 枚（吹き出しより下）と、地図の外へ続く線の #ties に描く。
+// 位置は画面の px なので、地図が動くか大きさが変わるたびに描き直す（requestAnimationFrame で 1 回にまとめる）
+const over = map.createPane("over").appendChild(document.createElementNS("http://www.w3.org/2000/svg", "svg"));
+over.setAttribute("aria-hidden", "true");
+let frame = 0;
+const redraw = () => { frame ||= requestAnimationFrame(draw); };
+map.on("move zoom", redraw);
+// 見本の家の名札は地図の外に重ねたボタンなので、吹き出しが開いている間は出さない（吹き出しのボタンの上に載って、押し間違える）
+const plateBox = document.querySelector(".samples");
+map.on("popupopen popupclose", (e) => { plateBox.inert = e.type === "popupopen"; redraw(); });
+// 押すと Leaflet が地図に focus を移すので、:focus-visible だけではキー操作と見分けられない（枠は style.css）
+map.getContainer().addEventListener("pointerdown", (e) => e.currentTarget.classList.add("pressed"), true);
+addEventListener("keydown", () => map.getContainer().classList.remove("pressed"), true);
+
+const ink = (d, w) => `<path d="${d}" fill="none" stroke="#fff" stroke-width="${w + 5}"/><path d="${d}" fill="none" stroke="#121C2B" stroke-width="${w}"/>`;
+const part = (x, y, w, h, s) => `<svg x="${x}" y="${y}" width="${w}" height="${h}" viewBox="${x} ${y} ${w} ${h}">${s}</svg>`;   // はみ出す分を切る
+const words = (x, y, s, size, { color = "#121C2B", anchor = "start", weight = 700, halo = 0 } = {}) =>
+  `<text x="${x}" y="${y}" font-size="${size}" fill="${color}" font-weight="${weight}" text-anchor="${anchor}"${halo ? ` stroke="#fff" stroke-width="${halo}" stroke-linejoin="round" paint-order="stroke"` : ""}>${s}</text>`;
+
+function draw() {
+  frame = 0;
+  const a = app.getBoundingClientRect(), b = map.getContainer().getBoundingClientRect(), { width, height } = b, scr = screenNow();
+  if (!state.rows.length || !width) { over.innerHTML = $("ties").innerHTML = ""; return; }
+  const phone = !PC.matches, open = scr === "open", list = scr === "list", first = scr === "start", demo = first && state.demo, size = sizes(map.getZoom(), phone, first);
+  const px = ([lat, lon]) => { const p = map.latLngToContainerPoint([lat, lon]); return [p.x, p.y]; };
+  over.setAttribute("width", width);
+  over.setAttribute("height", height);
+  L.DomUtil.setPosition(over, map.containerPointToLayerPoint([0, 0]));
+  if (scr === "area") { state.marks = []; $("ties").innerHTML = ""; over.innerHTML = areaOver(px, width, height); return; }
+  const home = demo ? px([demo.home.lat, demo.home.lon]) : !first && state.comp && px([state.home.lat, state.home.lon]), sel = demo ? demo.q : open && rowOf(state.sel), hosp = sel && !noPos(sel.h) ? px([sel.h.lat, sel.h.lon]) : null;
+
+  // 最初の画面の印は、見本の家から往復できる院だけ。見本を出さない市では全部の院、見本の計算が済むまでは無し
+  const rows = demo ? demo.rows.filter((q) => ROUND.includes(q.kind)) : first && state.demo === undefined ? [] : state.rows;
+  const hs = rows.filter((q) => q !== sel && !noPos(q.h)).map((q) => {
+    const [x, y] = px([q.h.lat, q.h.lon]);
+    return { x, y, m: state.comp ? q.dist : Infinity, kind: first && !demo && q.kind !== "受付なし" ? "未設定" : markOf(q.kind), id: q.h.id, title: q.name, name: first || (phone && (open || !state.listed.has(q.h.id))) ? "" : q.name };
+  });
+  const E = edges(hs, { width, height, r: size.mark, phone, open: !list });
+  state.marks = E.shown;
+
+  // つなぎの線：開いた画面は図の 2 本の線へ、一覧はつまみの段の線へ
+  const c = chartOnMap();
+  const T = c && home && hosp ? (phone ? drops : link)({ home, hosp, width, height, chart: c })
+    : list && !noHomeStop() ? listDrop({ home, y: phone ? height + AXIS_Y : height, x1: (phone ? 0 : width) + axisX().b, width, height, marks: E.shown, phone }) : { pts: [] };
+  const ties = (T.hosp ? ink(T.hosp, phone ? 2.6 : 3) : "") + (T.home ? ink(T.home, phone ? 4 : 5) : "");
+  const ways = (demo ? demo.ways : open && home && hosp && state.model?.id === state.sel ? state.model.ways : []).map((w) => ({ dir: w.dir, rides: w.rides.map((r) => ({ ...r, pts: r.pts.map(px) })) }));
+  const R = routeLines(ways, { home, hosp, width: size.route });
+  if (first) R.transfers = [];   // 乗り換えは図の段で分かる（はりまや橋の家と同じ場所になる）
+
+  // 家の近くに停留所が無いときは、いちばん近い停留所まで点線
+  const stop = list && noHomeStop() ? nearestStopTo(state.home.lat, state.home.lon) : null, sp = stop && px([stop[2], stop[3]]);
+  const boxes = [...document.querySelectorAll(".map .leaflet-bar, .src-map")].map((el) => el.getBoundingClientRect()).filter((q) => q.width).map((q) => [q.left - b.left, q.top - b.top, q.right - b.left, q.bottom - b.top]);
+  // 「家を出る時刻を決める」（決めた後は「10:20 に家を出る」）は家の線のすぐ上。線の角が近ければ、角の左へ寄せる
+  const corner = T.pts[0]?.at(-2)[0], askX = list && corner > width - 210 && corner < width ? corner - 12 : width - 20;
+  if (list && !phone && !stop) boxes.push([askX - (state.nearFrom ? 270 : 216), height - 54, askX + 20, height]);
+  const wait = state.t === null && !phone && !first && T.home, ry = open ? c?.yHome : height;
+  const plates = first && state.demo !== undefined && !plateBox.inert ? placeSamples(px, { hosp, width, height, phone, marks: E.shown, lines: R.lines, ties: T.pts, boxes }) : [];
+  boxes.push(...plates.flatMap((q) => q.boxes));
+  const N = placeNames({
+    width, height, phone, marks: E.shown, out: E.out, fade: E.fade, lines: R.lines, transfers: R.transfers, ties: sp ? [[home, sp]] : T.pts, boxes, timed: state.t !== null,
+    home: home ? { at: home, name: first ? "" : homeNames().plate } : { at: [-999, -999], name: "" }, hosp: hosp ? { at: hosp, name: sel.name } : stop ? { at: sp, name: stop[0] } : null,
+    towns: state.towns.map((q) => { const [x, y] = px([q.lat, q.lon]); return { x, y, name: q.name }; }).filter((q) => q.x > 0 && q.y > 0 && q.x < width && q.y < height),
+    ask: wait && open ? [width - 175, ry - 27, width - 20, ry - 8] : null,
+  });
+  const ask = wait && (list || N.ask) ? words(askX, ry - 13, "家を出る時刻を決める", list ? 16 : 15, { anchor: "end", halo: 5 }) : "";
+
+  over.innerHTML = ties + R.svg + E.shown.map((q) => markG(q.kind, q.x, q.y, q.r)).join("") + transfers(R.transfers, size.transfer) + N.map +
+    // 2 列のときは、地図の右の端を白くぼかして図の線へつなぐ。つなぎの線と、右の端に寄せた名前はその上
+    (phone ? "" : `<linearGradient id="fade"><stop stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff"/></linearGradient><rect x="${width - E.fade}" width="${E.fade}" height="${height}" fill="url(#fade)"/>${part(width - E.fade, 0, E.fade, height, ties)}`) + plates.map((q) => q.line).join("") + N.leaders + ask +
+    (sp ? `<path d="M${home}L${sp}" stroke="#fff" stroke-width="7"/><path d="M${home}L${sp}" stroke="#121C2B" stroke-width="3" stroke-dasharray="1 8" stroke-linecap="round"/><circle cx="${sp[0]}" cy="${sp[1]}" r="8" fill="#fff" stroke="#121C2B" stroke-width="4"/>` : "") +
+    (home && !first ? house([home[0], home[1] - 1], size.house) : "") + (hosp ? markG(markOf(sel.kind), ...hosp, size.pin, true) : "") + N.top;
+  $("ties").innerHTML = ties && `<g transform="translate(${b.left - a.left} ${b.top - a.top})">${part(width, -60, 800, height + 460, ties)}${part(0, height, width, 400, ties)}</g>`;
+}
+// 図の 2 本の線の左の端。地図の入れ物の左上からの px
+function chartOnMap() {
+  if (!state.chart) return null;
+  const c = state.chart, d = $("day-chart").firstElementChild.getBoundingClientRect(), b = map.getContainer().getBoundingClientRect(), dx = d.left - b.left, dy = d.top - b.top;
+  return { xHome: c.xHome + dx, yHome: c.yHome + dy, xHosp: c.xHosp + dx, yHosp: c.yHosp + dy };
+}
+
+// 見本の家のボタンを置く。left・top は名札の左上、--x・--y はそこから見た家の印の場所
+function placeSamples(px, env) {
+  const els = [...document.querySelectorAll(".samples button")];
+  const size = (el, bare) => { el.classList.toggle("bare", bare); return [el.offsetWidth, el.offsetHeight]; };
+  const homes = samples().map((s, k) => {
+    const own = s === state.demo?.home, small = own ? size(els[k], false) : null, [w, h] = size(els[k], els[k].matches(".own"));
+    return { at: px([s.lat, s.lon]), w, h, own, small };
+  }), P = samplePlates({ homes, ...env });
+  els.forEach((el, k) => {
+    const { left, top, dir, two } = P[k], [x, y] = homes[k].at;
+    el.style.cssText = `left:${left}px;top:${top}px;--x:${x - left}px;--y:${y - top}px;visibility:visible`;
+    el.dataset.dir = dir;
+    if (homes[k].own) el.classList.toggle("bare", !two);
+  });
+  return P;
+}
+
+// 地図の窓を、いまの画面に合わせる。利用者が地図を動かした後は合わせ直さない（線だけ描き直す）
+let fitting = false;
+map.on("dragstart zoomstart", () => { if (!fitting) state.moved = true; });
+function fitMap() {
+  map.invalidateSize({ pan: false });
+  const { x: width, y: height } = map.getSize(), scr = screenNow(), phone = !PC.matches;
+  if (state.moved || Math.min(width, height) < 100 || !state.base || (scr === "start" && state.demo === undefined)) return;
+  const at = ({ lat, lon }) => [lat, lon], home = state.comp && at(state.home), sel = scr === "open" && rowOf(state.sel).h, bounds = (pts, padding, maxZoom) => map.fitBounds(L.latLngBounds(pts), { padding: [padding, padding], maxZoom, animate: false });
+  const view = (v) => map.setView([v.lat, v.lon], v.zoom, { animate: false });
+  fitting = true;
+  if (scr === "area") bounds(state.ring.map(([x, y]) => [y, x]), phone ? 8 : 16, 15);
+  else if (scr === "start" && state.demo) {
+    const { home: h, q, ways } = state.demo, o = { home: at(h), hosp: at(q.h), pts: ways.flatMap((w) => w.rides.flatMap((r) => r.pts)), width, height };
+    view(phone ? fitPhone(o) : fitStart({ ...o, ...chartOnMap(), homes: samples().map(at) }));
+  } else if (scr === "start") bounds(samples().length ? samples().map(at) : state.ring.map(([x, y]) => [y, x]), phone ? 30 : 90, 15);
+  else if (scr === "list") {
+    const hs = state.base.hospitals.map((h, i) => ({ ...h, kind: judge(h, i, null).kind }));
+    if (noHomeStop()) { const [, , lat, lon] = nearestStopTo(...home); hs.push({ lat, lon }); }   // いちばん近い停留所も窓に入れる
+    view(fitList({ home, hs, width, height, phone }));
   }
-  if (TOUCH_ONLY) pickHome(e.latlng, "");
-  else { setHome(e.latlng.lat, e.latlng.lng, true, !state.home); if (state.home && state.home.lat === e.latlng.lat) showResult(); }
+  else if (sel && !noPos(sel)) {
+    const c = state.chart, pts = state.model?.id === sel.id ? state.model.ways.flatMap((w) => w.rides.flatMap((r) => r.pts)) : [];
+    if (!home) view({ ...sel, zoom: 15 });
+    else if (!c) bounds([home, at(sel)], phone ? 50 : 120, 16);
+    else if (phone) view(fitPhone({ home, hosp: at(sel), pts, width, height }));
+    else view(fitOpen({ home, hosp: at(sel), pts, width, height, ...chartOnMap() }));
+  }
+  fitting = false;
+  redraw();
+}
+new ResizeObserver(() => { fitMap(); redraw(); }).observe(map.getContainer());
+// 最初の画面の図は、探した答えが出て入れ物が低くなったら描き直す
+new ResizeObserver(() => { if (screenNow() === "start" && state.demo) { fillStart(); redraw(); } }).observe($("day-chart"));
+// 探した答えが出て、下の地図と図の場所が変わったら、つなぐ線を描き直す
+new ResizeObserver(redraw).observe($("find"));
+
+// 地図を押したとき：近くに印があれば病院を開く（重なっていれば名前と判定の一覧から選ぶ）。無ければそこを家にする。指で触るだけの端末では、
+// なぞるつもりで触れても画面が替わらないように、どちらも吹き出しで確かめてからにする
+map.on("click", (e) => {
+  if (screenNow() === "area") return pickArea(e.latlng);
+  const near = nearby(state.marks, [e.containerPoint.x, e.containerPoint.y]);
+  if (near.length > 1 || (near.length && TOUCH_ONLY)) pickHospital(e.latlng, near);
+  else if (near.length) openMark(near[0].id);
+  else if (TOUCH_ONLY) pickHome(e.latlng, "");
+  else setHome(e.latlng.lat, e.latlng.lng, { fit: !state.home || state.seek });   // 家を直すときは、地図を動かさない
 });
-function hospitalPopup(h) {
-  const i = state.base.hospitals.indexOf(h);
-  const j = judge(h, i);
+map.on("mousemove", (e) => {
+  const near = nearby(state.marks, [e.containerPoint.x, e.containerPoint.y]), el = map.getContainer();
+  el.style.cursor = near.length || (screenNow() === "area" && cellAt(e.latlng)) ? "pointer" : "";
+  el.title = near.length === 1 ? near[0].title : "";
+});
+function popup(latlng, html) {
   const div = document.createElement("div");
   div.className = "pick";
-  div.innerHTML = `<p><b>${esc(h.name)}</b>${j.kind === "未設定" ? "" : `<br>${esc(vlabel(j.kind))}`}</p><button type="button" class="pick-home">詳しく見る</button>`;
+  div.innerHTML = html;
   L.DomEvent.disableClickPropagation(div);
-  div.querySelector("button").addEventListener("click", () => { map.closePopup(); openHospital(h.id, true); });
-  L.popup({ autoPanPadding: [16, 16], maxWidth: 260, offset: [0, -8] }).setLatLng([h.lat, h.lon]).setContent(div).openOn(map);
+  L.popup({ autoPanPadding: [16, 16], maxWidth: 250 }).setLatLng(latlng).setContent(div).openOn(map);
+  return div;
 }
+function pickHospital(latlng, near) {
+  popup(latlng, `<ul>${near.map((q) => { const { kind, name } = (screenNow() === "start" && state.demo ? state.demo.rows : state.rows).find((p) => p.h.id === q.id); return `<li><button type="button" data-id="${q.id}">${icon(kind)}<span>${esc(name)}<br><span class="small">${esc(word(kind, "legend"))}</span></span></button></li>`; }).join("")}</ul>`)
+    .addEventListener("click", (e) => { const b = e.target.closest("[data-id]"); if (b) openMark(b.dataset.id); });
+}
+// 最初の画面の印は、見本の家から見た判定なので、その家のまま開く
+const openMark = (id) => (screenNow() === "start" && state.demo ? openDemo(id) : openHospital(id));
 // 「ここを家にする」の吹き出し。text は上に添える説明（町名までの住所のとき）
 function pickHome(latlng, text) {
-  const div = document.createElement("div");
-  div.className = "pick";
-  div.innerHTML = `${text ? `<p>${text}</p>` : ""}<button type="button" class="pick-home">ここを家にする</button>`;
-  L.DomEvent.disableClickPropagation(div);
-  div.querySelector("button").addEventListener("click", () => {
-    map.closePopup();
-    setHome(latlng.lat, latlng.lng, true, !state.home);
-    if (state.home && state.home.lat === latlng.lat) showResult();
-  });
-  L.popup({ autoPanPadding: [16, 16], maxWidth: 260 }).setLatLng(latlng).setContent(div).openOn(map);
+  popup(latlng, `${text ? `<p>${text}</p>` : ""}<button type="button" class="pick-home">ここを家にする</button>`)
+    .querySelector("button").addEventListener("click", () => setHome(latlng.lat, latlng.lng));
 }
 // 1 本指でなぞったときに「地図は 2 本指で動かします」と出す（指で触るだけの端末）
 if (TOUCH_ONLY) {
@@ -234,9 +390,8 @@ if (TOUCH_ONLY) {
   hint.setAttribute("aria-hidden", "true");
   hint.textContent = "地図を動かすときは 2 本指で";
   el.appendChild(hint);
-  // いつも出しておく小さな案内（11/23、見比べ役「触ったときに少し出るだけでは高齢者は気づかない」）
-  const Cap = L.Control.extend({ onAdd() { const d = L.DomUtil.create("div", "map-cap"); d.textContent = "地図は 2 本指で動かします"; return d; } });
-  new Cap({ position: "bottomleft" }).addTo(map);
+  // いつも出しておく案内（触ったときに少し出るだけでは気づかれない）
+  document.querySelector(".src-map").append(document.createElement("br"), "地図は 2 本指で動かします");
   let timer = null;
   el.addEventListener("touchmove", (ev) => {
     if (ev.touches.length !== 1) return;
@@ -247,11 +402,6 @@ if (TOUCH_ONLY) {
 }
 
 // ---------- 読み込み ----------
-init().catch((err) => {
-  $("home").textContent = "データを読み込めませんでした。ページを読み込み直してください。";
-  console.error(err);
-});
-
 async function init() {
   if (KUMA) $("city-data").innerHTML = "";   // 高知市の説明（index.html）は、熊本市・全国の束では読んだ後に差し替える
   setupCity();
@@ -284,6 +434,7 @@ async function initNation() {
 function noNation(idx, e) {
   map.setView([33.5597, 133.5311], 13);
   const name = e ? e[1] : "この市区町村";
+  cityName(name);
   // 高知市・熊本市（今の画面）は鍵 kochi・kumamoto。m の鍵で開いたときはそちらへ
   const other = e && OKS.has(e[2]) && e[3] !== CITY ? `<p><a href="${e[3] === "kochi" ? "#" : `#${esc(e[3])}`}">${esc(e[1])}の画面を開く</a></p>` : "";
   const why = e ? (OKS.has(e[2]) ? "" : nationWhy(e)) : idx ? "市区町村の一覧（全国）に、この番号の市区町村がありません。" : "市区町村の一覧（全国）を読み込めませんでした。";
@@ -292,7 +443,7 @@ function noNation(idx, e) {
   $("trial").setAttribute("aria-label", `${name}の表示について`);
   $("trial").hidden = false;
   $("city-data").hidden = true;
-  $("home").textContent = other ? `${name}は、別の画面で判定を出しています。` : `${name}の判定はありません。`;
+  say(other ? `${name}は、別の画面で判定を出しています。` : `${name}の判定はありません。`);
 }
 
 async function initCity(base, ring, tt) {
@@ -320,57 +471,21 @@ async function initCity(base, ring, tt) {
   state.base = base;
   state.ring = ring;
   state.tt = prepTT(tt);
-  L.polygon(ring.map(([x, y]) => [y, x]), { color: "#1f5fbf", weight: 1.5, dashArray: "6 4", fill: false, interactive: false }).addTo(map);
+  cityName(CITY_NAME);
+  state.edge = L.polygon(ring.map(([x, y]) => [y, x]), { color: "#4F6380", weight: 1.3, opacity: 0.6, dashArray: "6 4", fill: false, interactive: false }).addTo(map);
   if (KUMA) { map.fitBounds(L.latLngBounds(ring.map(([x, y]) => [y, x])), { padding: [10, 10] }); fillCityTexts(); }
   fillControls();
+  fillSrc();
   fillNotes();
   setupFind();
   setupArea();
-  $("home").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-near]");
-    if (!b) return;
-    const [lat, lon] = b.dataset.near.split(",").map(Number);
-    const from = { name: b.dataset.name, walk: Number(b.dataset.walk) };
-    setHome(lat, lon);
-    state.nearFrom = from;   // 本当の家から歩く分を、家の欄と結果に書き添える（11/22 深夜、住民役「出る時刻を 53 分読み違える」）
-    render();   // 一覧の行にも本当の家から出る時刻を出すため、仮の家を決めた後にもう一度（11/23）
-    showNearNote();
-    fillQuick();
-    showResult();
-  });
-  $("quick").addEventListener("click", (e) => { if (e.target.closest("[data-tolist]")) $("list-h").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); });
-  if (!KUMA) fillHeadline();   // 冒頭の数字は高知市の地区ごとの表（area.json）から。熊本市には無い
-  // 印の見方は PC でも初めは閉じる（index.html、11/28 回 6 の F2。11/22 夜からスマホだけ畳んでいた）
-  $("list").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-tomap]");
-    if (b) showOnMap(b.dataset.tomap);
-    // 開いた中の末尾の「閉じる」（11/28 回 7 の R7、家族役「開いた中が長く 2 院目が遠い」）。閉じたら、その病院の行を画面に戻す
-    const c = e.target.closest("[data-close]");
-    if (c) {
-      const d = c.closest("details");
-      d.open = false;
-      d.scrollIntoView({ block: "nearest", behavior: "auto" });
-    }
-    if (e.target.closest("[data-tofind]")) {   // 家が無いときの病院の欄から探す欄へ（F8）
-      $("find").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-      $("q").focus({ preventScroll: true });
-    }
-  });
-  $("home-line").addEventListener("click", (e) => {   // 一覧の上の「家を変える ↑」（11/28 回 7 の R5）
-    if (!e.target.closest("[data-tofind]")) return;
-    $("find").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-    $("q").focus({ preventScroll: true });
-  });
-  $("legend-nopos").hidden = !base.hospitals.some(noPos);
-  for (const h of base.hospitals) {
-    if (noPos(h)) continue;   // 位置の情報が無い病院は地図に置かない（F6）
-    const m = L.marker([h.lat, h.lon], { icon: markerIcon("未設定", false, false), title: h.name, keyboard: true });
-    // 指で触るだけの端末では、押すと名前と判定の吹き出しを出し、「詳しく見る」で一覧の病院を開く（11/23、住民役「押すと吹き出しが出ず
-    // 約 1 万 px 下の一覧へ飛ぶ」）。マウスでは今までどおりすぐ一覧を開く
-    m.on("click", (ev) => { L.DomEvent.stopPropagation(ev); if (TOUCH_ONLY) hospitalPopup(h); else openHospital(h.id, true); });
-    m.addTo(layers.hosp);
-    markers.set(h.id, m);
+  if (!KUMA) {   // 路線網と、冒頭の数字（地区ごとの表 area.json から）。ほかの市には無い
+    addNet();
+    fillHeadline();
   }
+  $("legend-nopos").hidden = !base.hospitals.some(noPos);
+  state.names = base.hospitals.map((h) => owner(h.name)[1]);
+  if (!KUMA) townsP().then((d) => { state.towns = townNames(d); redraw(); }).catch((err) => console.warn("町の名前", err));
   const p = new URLSearchParams(location.hash.slice(1));
   if (p.has("dept")) state.dept = p.get("dept") || null;
   // いつ：リンクに自分で選んだ日付（今日以後）か曜日（wd）があればそれと時刻、無ければ今。
@@ -386,10 +501,19 @@ async function initCity(base, ring, tt) {
   }
   fillDays();
   $("dept").value = state.dept ?? "";
-  const lat = Number(p.get("lat")), lon = Number(p.get("lon"));
+  history.replaceState(null, "");   // 前に開いたときの続きにしない（keepPlace が、いまの画面で書き直す）
+  if (base.hospitals.some((h) => h.id === p.get("h"))) state.sel = p.get("h");
+  if (!KUMA && p.get("view") === "area") markView("area");
+  const lat = Number(p.get("lat")), lon = Number(p.get("lon")), [, name, walk] = p.get("near")?.match(/^(.+),(\d{1,3})$/) ?? [];
+  const near = state.tt.stops.some(([x]) => x === name) ? { name, walk: Number(walk) } : null;   // 停留所の近くに仮に置いた家
   if (p.has("lat") && Number.isFinite(lat) && Number.isFinite(lon) && takePick(lat, lon)) { /* 町名の候補から移ってきた：寄せるだけ */ }
-  else if (p.has("lat") && Number.isFinite(lat) && Number.isFinite(lon)) setHome(lat, lon, false);
-  else { $("home").textContent = `家の場所を探すか、地図で押してください（${CITY_NAME}の中）。`; render(); }
+  else if (p.has("lat") && Number.isFinite(lat) && Number.isFinite(lon) && setHome(lat, lon, { near, save: false })) { /* リンクの家 */ }
+  else {
+    if (!p.has("lat")) say(`家の場所を探すか、地図で押してください（${CITY_NAME}の中）。`);
+    if (!p.has("lat") && samples().length) $("home").className = "home";   // 見本のある市では読み上げだけ（目には「押すと試せます」がある）
+    show(true);
+  }
+  if (state.view === "area") setView("area");
   if (location.hash) saveHash();   // 読まなかった前の形の day= や過ぎた日付を # から消す
 }
 
@@ -398,6 +522,11 @@ async function initCity(base, ring, tt) {
 // 3 つ目の「ほかの市区町村（試し）」（11/23 夜）：選ぶと市区町村の一覧（都道府県ごと）を出し、選んだ市区町村の # に替える。
 // 一覧は 3 つ目を選んだときか全国の束の画面のときだけ出す（高知市の最初の画面を長くしない）
 // 試しの市（11/24 夜、決め事 追記 10）：「市」の欄に名前を出した全国の束の市（値が m<コード>）は、その名前に印を付け、一覧は出さない
+// 市の欄の幅は名前の字数に合わせる（style.css の --city-n。探す欄の左の空きも同じ値で決める）
+function cityName(name) {
+  $("city-name").textContent = name;
+  app.style.setProperty("--city-n", name.length);
+}
 function setupCity() {
   const radios = [...document.querySelectorAll('input[name="city"]')];
   const mine = radios.some((r) => r.value === CITY) ? CITY : NATION ? "nation" : CITY;
@@ -458,7 +587,7 @@ function fillCityTexts() {
     `<p>${esc(base.weekday_rule.text)}。日付で選べるのは、どの事業者も ${mdw(base.day)}と同じ便が走る ${ds.map(mdw).join("・")} だけです。` +
     (c ? `時刻表データの期限は ${ymd(c.valid_until)} まで（${esc(last.join("・"))}の版）です。` : "") + `</p></details>`;
   $("city-data").setAttribute("aria-label", "熊本市の時刻表データ");
-  $("find-help").textContent = "例：水前寺6丁目、熊本駅前、熊本赤十字病院。入力した文字は外に送りません。";
+  findExamples(["水前寺6丁目", "熊本駅前", "熊本赤十字病院"]);
   $("find-more").textContent = "住所・バス停・病院の名前は、この画面の中のデータ（住所はデジタル庁のアドレス・ベース・レジストリ）で探します。" +
     "熊本市の住所は町名・丁目までです（番地の位置は入れていません）。候補を選ぶと地図をそこへ寄せるので、家の場所を地図で押してください。";
   $("not-in-text").innerHTML = `JR の列車、この地図に時刻表データを入れていない乗り物（乗合タクシーなど）、病院の送迎バス、タクシーは入っていません。` +
@@ -469,17 +598,21 @@ function fillCityTexts() {
     `<strong>初めてかかるとき（初診）は受付の終わりが早い病院があります。</strong><strong>出かける前に、病院に受付時間を確かめてください。</strong>`;
 }
 
-// 一部の層（11/24 の追記 7）：× を「？（見つからない）」にし、印の見方の ○・△・×・― の文を「時刻表データにある便では」に変える
+let example = $("q").placeholder;   // PC の探す欄の見本の字。狭い画面では切れるので、何で探せるかだけを出す（fillStart）
+// 探す欄の例を、その市の町名・バス停・病院の名前にする
+function findExamples(xs) {
+  example = `例：${xs[0]}`;
+  $("find-more").previousElementSibling.textContent = `例：${xs.join("、")}。`;
+}
+
+// 一部だけの市：印の見方の文を「時刻表データにある便では」に変え、「行けない」を「見つからない」の印にする
 function partMode() {
-  KIND["行けない"] = { cls: "v-unk", glyph: "？" };
   document.body.classList.add("nation-part");
-  const GLYPH = { "v-1": "○", "v-2": "△", "v-unk": "？", "v-far": "―" };
-  const li = (cls) => document.querySelector(`#legend-d li .badge.${cls}`)?.closest("li");
-  const set = (cls, badge, html) => { const el = li(cls); if (el) el.innerHTML = `<span class="badge ${badge}" aria-hidden="true">${GLYPH[badge]}</span><span>${html}</span>`; };
-  set("v-1", "v-1", "<b>滞在が短ければ</b>　1 時間なら帰れる。3 時間いて帰る便は、時刻表データにある便では見つからない");
-  set("v-2", "v-2", "<b>行きだけ見つかった</b>　受付には間に合うが、帰りの便は、時刻表データにある便では見つからない");
-  set("v-3", "v-unk", "<b>見つからない</b>　受付に間に合うバスが、時刻表データにある便では見つからない（データに無いバスで行けることがある）");
-  set("v-far", "v-far", "<b>病院の近くに時刻表データの停留所なし</b>　病院から 500m 以内に、時刻表データのバス停・電停がない");
+  const set = (kind, html) => { document.querySelector(`#legend-d [data-kind="${kind}"] + span`).innerHTML = html; };
+  set("滞在が短ければ", "<b>滞在が短ければ</b>　1 時間なら帰れる。3 時間いて帰る便は、時刻表データにある便では見つからない");
+  set("片道だけ", "<b>行きだけ見つかった</b>　受付には間に合うが、帰りの便は、時刻表データにある便では見つからない");
+  set("行けない", "<b>見つからない</b>　受付に間に合うバスが、時刻表データにある便では見つからない（データに無いバスで行けることがある）");
+  set("停留所が遠い", "<b>病院の近くに時刻表データの停留所なし</b>　病院から 500m 以内に、時刻表データのバス停・電停がない");
 }
 
 // 全国の束の画面の文（熊本市の文と同じ並び）。熊本市だけの例（町名・停留所・病院）は束のデータから作る
@@ -491,15 +624,15 @@ function fillNationTexts() {
   const ops = [...new Set(c ? c.feeds.map((f) => f.operator) : base.feeds.map((f) => f.operator))];
   const last = c ? c.feeds.filter((f) => f.end === c.valid_until).map((f) => f.feed_name || f.operator) : [];
   const ex = nationExamples();
-  const warn = (PART ? `<p class="part-head"><b>${esc(N)}は、時刻表データが一部の事業者・路線の分だけです。</b>` +
+  const share = PART ? `<p>` +
       (state.nation[6] === null || state.nation[6] === undefined ? `国土数値情報（2022 年）にこの市区町村の民間・公営の路線バスの停留所が無く、時刻表データがどこまでそろうかは測れていません。`
         : `国土数値情報のバス停（2022 年）のうち、近くに時刻表データの停留所があるのは ${ratioText(true)}です。`) +
-      `データに無いバスがあるので、「？（見つからない）」「△（行きだけ見つかった）」は、行けないという意味ではありません。◎・乗換・○ は、データにある便だけで行ける病院です。</p>` : "") +
-    communityWarn();
-  // 注意（一部の層・コミュニティバス）は畳まずに「市」の下の #trial、説明は畳んで「地区ごと」の欄の下の #city-data（11/28 回 6、回 7 で移した）
-  $("trial").innerHTML = warn;
+      `データに無いバスがあるので、「見つからない」「行きだけ見つかった」は、行けないという意味ではありません。往復できると出る病院は、データにある便だけで行ける病院です。</p>` : "";
+  // 一部だけの市の断りは知らせの帯（#trial）に 1 行、そろいの割合とコミュニティバスのことは「入っていないもの・前提・出典」の中（#city-data）
+  $("trial").hidden = !PART;
+  $("trial").className = "trial part";
   $("trial").setAttribute("aria-label", `${N}の表示について`);
-  $("trial").hidden = !warn;
+  $("trial").innerHTML = `${icon("行けない")}<span><b>${esc(N)}は、時刻表データが一部の事業者・路線の分だけです。</b>「？（見つからない）」「△（行きだけ見つかった）」は、行けないという意味ではありません。</span>`;
   $("city-data").setAttribute("aria-label", `${N}の時刻表データ`);
   $("city-data").innerHTML =
     // 11/28 回 6（F1・F7）：市の文は畳みの先頭へ。高知市だけの欄の 1 文を戻す
@@ -507,11 +640,11 @@ function fillNationTexts() {
     `<p>${esc((base.pref || "") + N)}が対象で、バスなど ${ops.length} 事業者（下の「出典」に一覧）の時刻表データ（GTFS）に載っている便で計算しています。</p>` + KOCHI_ONLY() +
     `<p>${c?.feeds?.some((f) => f.source_name) ? "GTFS データリポジトリなど（下の「出典」）" : "GTFS データリポジトリ"}の時刻表データのうち、この市区町村の家の側か病院の近くに停まる便で計算しています。` +
     (PART ? "" : `主な事業者の時刻表データがそろうかは、国土数値情報のバス停（2022 年）のうち近くに時刻表データの停留所がある割合${ratioText()}で確かめました。`) + `</p>` +
-    communityNote() + demandNote() +
+    share + communityWarn() + communityNote() + demandNote() +
     `<p>${esc(base.weekday_rule.text)}。日付で選べるのは、どの事業者も ${mdw(base.day)}と同じ便が走る日（${datesText(ds)}）だけです。` +
     // どのフィードも計算の範囲の終わり（3/31）より後まで有効なときは、期限の版の名前が無い（11/24、広島市で「の版」と空になった）
     (c ? (last.length ? `時刻表データの期限は ${ymd(c.valid_until)} まで（${esc(last.join("・"))}の版）です。` : `時刻表データは、どの事業者も ${ymd(c.valid_until)} より後まで有効です（日付は ${ymd(c.valid_until)} までで選べます）。`) : "") + `</p></details>`;
-  $("find-help").textContent = `例：${[ex.town, ex.stop, ex.hosp].filter(Boolean).join("、")}。入力した文字は外に送りません。`;
+  findExamples([ex.town, ex.stop, ex.hosp].filter(Boolean));
   $("find-more").textContent = `住所・バス停・病院の名前は、この画面の中のデータ（住所はデジタル庁のアドレス・ベース・レジストリ）で探します。` +
     `${N}の住所は町名・丁目までです（番地の位置は入れていません）。候補を選ぶと地図をそこへ寄せるので、家の場所を地図で押してください。`;
   // 全国の束は、私鉄・地下鉄も名指しする（11/24、見直しで分かった：千代田区・名古屋市はそろう層でも地下鉄が入っていない。高知・熊本の文は変えない）
@@ -572,8 +705,8 @@ const floorMin = (sec) => Math.floor(sec / 60) * 60;
 const hhmm = (sec) => `${String(Math.floor(sec / 3600)).padStart(2, "0")}:${String(Math.floor((sec % 3600) / 60)).padStart(2, "0")}`;
 const anyOpen = (day, dept, t) => state.base.hospitals.some((h) => windowsFor(h, day, dept).some((w) => hm(w[1]) > t));
 
-// 開いたときは「その日の一日」で示す（11/22。11/21 までは今日の今の時刻で、開く時刻によって × が並び、見直し役 2 本が
-// 「一日で見れば ◎ なのに × 」と読み違えた。今の時刻から調べるのは「今にする」）。
+// 開いたときは「その日の一日」で示す（11/22。11/21 までは今日の今の時刻で、開く時刻によって「行けない」が並び、一日で見れば
+// 往復できるのにと読み違えられた。今の時刻から調べるのは「今にする」）。
 // 今日が時刻表と同じ便の日なら今日。違う便の日（土日・祝日・年末年始）なら次の同じ便の日。時刻表の日付の範囲より後なら、
 // 平日の時刻表で今日の曜日（土日なら月曜日）。どれも警告ではなく、ふつうの添え書きにする
 function defaultWhen() {
@@ -604,19 +737,10 @@ function fillDays() {
   const ds = state.tt.dates.filter((d) => d >= today);   // 11/21 まで先頭の 15 日だけにしていた（12/11 までしか選べなかった）。今日から先は全部出す
   if (state.date && !ds.includes(state.date)) ds.unshift(state.date);
   $("day").innerHTML =
-    (ds.length ? `<optgroup label="日付で見る">${ds.map((d) => `<option value="d:${d}">${mdw(d)}${d === today ? " 今日" : ""}</option>`).join("")}</optgroup>` : "") +
+    (ds.length ? `<optgroup label="日付で見る">${ds.map((d) => `<option value="d:${d}"${d === today ? ` data-t="${mdw(d)}"` : ""}>${mdw(d)}</option>`).join("")}</optgroup>` : "") +
     `<optgroup label="曜日だけで見る">${state.base.weekdays.map((w) => `<option value="w:${w}">${w}曜日</option>`).join("")}</optgroup>`;
   $("day").value = state.date ? `d:${state.date}` : `w:${state.day}`;
   $("time").value = state.t === null ? "" : hhmm(state.t);
-  showWhen();
-}
-
-function showWhen() {
-  const today = jstNow().ymd;
-  const when = state.date ? `${state.date === today ? "今日 " : ""}${mdw(state.date)}` : `${state.day}曜日（日付は決めていない）`;
-  $("when").innerHTML = (state.t === null
-    ? `<b>${when}</b>の一日のうちで、受付に間に合うかを示しています。家を出る時刻を入れると（「今にする」なら今の時刻から）、その時刻に出て間に合うかを調べます。`
-    : `<b>${when} ${fmt(state.t)}</b> に家を出る場合です。`) + (state.reason ? `<br><span class="small">${whenNote(state.reason)}</span>` : "");
 }
 
 // 今の日時で調べられないときの添え書き。(a) 今日は時刻表の範囲の中だが、違う便が走る日（土日・祝日など）と、
@@ -629,15 +753,15 @@ function whenNote(reason) {
   const dept = state.dept ? `（${esc(state.dept)}）` : "";
   const range = `時刻表のデータは ${mdw(ds[0])}〜${mdw(ds[ds.length - 1])} の平日の便です（月〜金は同じ便として扱っています）。`;
   return {
-    otherday: `今日 ${mdw(ymd)}は、平日とは違う便が走る日（土日・祝日・年末年始など）なので、次の平日で示しています。`,
+    otherday: `今日 ${mdw(ymd)}は、平日とは違う便が走る日（土日・祝日・年末年始と、路面電車の一部の便が休む日）なので、ふだんの平日の便が走る ${state.date && mdw(state.date)}で示しています。`,
     late: `今日の受付は、どの病院も終わっている${dept}ので、次の平日で示しています。`,
     before: range + `そのはじめの日で示しています。`,
     after: `平日の時刻表（${state.day}曜日）で示しています。時刻表のデータの日付は ${mdw(ds[0])}〜${mdw(ds[ds.length - 1])} です（月〜金は同じ便として扱っています）。`,
     afterlate: `平日の時刻表（${state.day}曜日）で示しています。時刻表のデータの日付は ${mdw(ds[0])}〜${mdw(ds[ds.length - 1])} です。今日の受付は、どの病院も終わっています${dept}。`,
     afterweekend: `土日の便はこの地図に入っていないので、平日の時刻表（${state.day}曜日）で示しています。`,
     nowweekend: `土日の便はこの地図に入っていないので、平日の時刻表（${state.day}曜日）で、今の時刻に家を出る場合を示しています。`,
-    nowother: `今日 ${mdw(ymd)}は、平日とは違う便が走る日（土日・祝日・年末年始など）なので、次の平日の時刻表で、今の時刻に家を出る場合を示しています。`,
-    pastlink: `リンクの日付は過ぎているので、今の時刻にしました。`,
+    nowother: `今日 ${mdw(ymd)}は、平日とは違う便が走る日（土日・祝日・年末年始と、路面電車の一部の便が休む日）なので、ふだんの平日の便が走る ${state.date && mdw(state.date)}の時刻表で、今の時刻に家を出る場合を示しています。`,
+    pastlink: `リンクの日付は過ぎているので、今日の一日で示しています。`,
   }[reason] || "";
 }
 // 熊本市（試し）の添え書き：日付で選べるのは水曜の数日だけで、月〜金はどれも 1 日（12/9 水）の時刻表で計算する（高知市の「月〜金は同じ便」
@@ -655,7 +779,7 @@ function whenNoteKuma(reason) {
     afterweekend: `土日の便はこの地図に入っていないので、${tt}で${state.day}曜日の受付を示しています。`,
     nowweekend: `土日の便はこの地図に入っていないので、${tt}で${state.day}曜日の受付に、今の時刻に家を出る場合を示しています。`,
     nowother: `${pick}次のその日${at}で、今の時刻に家を出る場合を示しています。`,
-    pastlink: `リンクの日付は過ぎているので、今の時刻にしました。`,
+    pastlink: `リンクの日付は過ぎているので、今日の一日で示しています。`,
   }[reason] || "";
 }
 
@@ -681,15 +805,15 @@ function whenNoteNation(reason) {
     afterweekend: `土日の便はこの地図に入っていないので、${tt}で${state.day}曜日の受付を示しています。`,
     nowweekend: `土日の便はこの地図に入っていないので、${state.date ? `${at}の時刻表で` : `${tt}で${state.day}曜日の受付に`}、今の時刻に家を出る場合を示しています。`,
     nowother: `${pick}次のその日（${at}）で、今の時刻に家を出る場合を示しています。`,
-    pastlink: `リンクの日付は過ぎているので、今の時刻にしました。`,
+    pastlink: `リンクの日付は過ぎているので、今日の一日で示しています。`,
   }[reason] || "";
 }
 
 function whenChanged(user = true, reason = null) {
   state.userWhen = user;
   state.reason = reason;
-  showWhen();
-  render();
+  state.step = null;
+  show();
   saveHash();
 }
 
@@ -699,7 +823,7 @@ function fillControls() {
   for (const h of base.hospitals) for (const d of h.departments) count.set(d, (count.get(d) || 0) + 1);
   const depts = [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ja"));
   $("dept").innerHTML = `<option value="">どの科でも</option>` +
-    depts.map(([d, n]) => `<option value="${esc(d)}">${esc(d)}（${n}）</option>`).join("");
+    depts.map(([d, n]) => `<option value="${esc(d)}" data-n="${n}"></option>`).join("");
   $("day").addEventListener("change", (e) => {
     const v = e.target.value;
     if (v.startsWith("d:")) { state.date = v.slice(2); state.day = weekdayOf(state.date); }
@@ -707,19 +831,18 @@ function fillControls() {
     whenChanged();
   });
   $("time").addEventListener("change", (e) => {
-    state.t = e.target.value ? hm(e.target.value) : null;
-    whenChanged();
+    setTime(e.target.value ? hm(e.target.value) : null);
   });
   $("now-btn").addEventListener("click", () => {
-    const { ymd, sec } = jstNow();
+    const { ymd, sec } = jstNow(), t = Math.min(floorMin(sec) + (state.nearFrom?.walk ?? 0) * 60, 24 * 3600 - 60);   // 仮の家では、本当の家から歩いて着く時刻
     const ds = state.tt.dates;
     if (ds.includes(ymd)) {
-      Object.assign(state, { date: ymd, day: weekdayOf(ymd), t: floorMin(sec) });
+      Object.assign(state, { date: ymd, day: weekdayOf(ymd), t });
       fillDays();
       whenChanged(false);
     } else if (ymd > ds[ds.length - 1] && state.base.weekdays.includes(weekdayOf(ymd))) {
       // 時刻表の範囲の外の平日：平日の時刻表で、今日の曜日・今の時刻にする
-      Object.assign(state, { date: null, day: weekdayOf(ymd), t: floorMin(sec) });
+      Object.assign(state, { date: null, day: weekdayOf(ymd), t });
       fillDays();
       whenChanged(false, "after");
     } else {
@@ -728,33 +851,26 @@ function fillControls() {
       const next = ds.find((d) => d > ymd);
       const dropped = droppedDay(weekdayOf(ymd));   // 全国の束：出していない平日（土日とは別の文にする）
       const weekend = !dropped && !state.base.weekdays.includes(weekdayOf(ymd));
-      Object.assign(state, next ? { date: next, day: weekdayOf(next), t: floorMin(sec) } : { date: null, day: dropped ? nextWeekday(weekdayOf(ymd)) : state.base.weekdays[0], t: floorMin(sec) });
+      Object.assign(state, next ? { date: next, day: weekdayOf(next), t } : { date: null, day: dropped ? nextWeekday(weekdayOf(ymd)) : state.base.weekdays[0], t });
       fillDays();
       whenChanged(false, dropped ? "nowdropped" : weekend ? "nowweekend" : "nowother");
     }
   });
-  $("dept").addEventListener("change", (e) => { state.dept = e.target.value || null; render(); saveHash(); });
-  // 見本の家のボタンは件数から作る（12/10）。高知市は SAMPLES の 5 つ、名前を出すほかの市は samples.js（scripts/sample_homes.py）の 2 つ。
-  // 見本の無い市区町村は欄を隠したまま（index.html で hidden）
-  const samples = CITY === "kochi" ? SAMPLES : SAMPLES_BY_CITY[CITY] || [];
-  const box = document.querySelector(".samples");
-  box.hidden = !samples.length;
-  samples.forEach((s, i) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.dataset.sample = String(i);
-    b.textContent = s.label;
-    box.append(b);
-    b.addEventListener("click", () => {
-      setHome(s.lat, s.lon, true, true, `見本の家「${s.label.replace(/（.*$/, "")}」`);
-      if (s.t || state.t !== null) { $("time").value = s.t || ""; $("time").dispatchEvent(new Event("change")); }
-      showResult();
-    });
-  });
+  $("dept").addEventListener("change", (e) => { Object.assign(state, { dept: e.target.value || null, step: null }); show(); saveHash(); });
+  $("when-open").addEventListener("click", (e) => e.currentTarget.setAttribute("aria-expanded", String(e.currentTarget.getAttribute("aria-expanded") !== "true")));
 }
 
+// 画面の下の出典の 1 行。時刻表は、この市の計算に入れた便のいちばん多い事業者の名で書く
+function fillSrc() {
+  const { day } = state.base, n = new Map();
+  for (const [op] of state.tt.trips) { const name = op.replace(/[（(].*$/, ""); n.set(name, (n.get(name) ?? 0) + 1); }
+  const [main] = [...n].reduce((x, y) => (y[1] > x[1] ? y : x))[0].split("・");
+  $("src").innerHTML = $("area-src").innerHTML = `<span>時刻表：${esc(main)}${n.size > 1 ? "ほか" : ""}の GTFS（<span class="pc">${Number(day.slice(0, 4))} 年 ${Number(day.slice(4, 6))} 月 ${Number(day.slice(6))} 日</span><span class="sp">${ymd(day)}</span>）</span><span>受付：厚生労働省「医療情報ネット」</span>`;
+  if (!KUMA) $("src").insertAdjacentHTML("beforeend", `<span class="pop">人口：令和 2 年国勢調査<span class="nw">（250m メッシュ）</span></span>`);   // 人口の数は、最初の画面と地区ごとだけ
+}
 function fillNotes() {
   const { base } = state;
+  for (const el of document.querySelectorAll("#legend-d .badge")) el.innerHTML = icon(el.dataset.kind);
   const a = base.assumptions;
   $("assumptions").innerHTML = [
     `歩く速さは毎分 ${a.walk_m_per_min}m、歩く道のりは直線距離の ${a.detour} 倍`,
@@ -762,9 +878,9 @@ function fillNotes() {
     `病院から停留所までは直線で ${a.hospital_stop_m}m まで、乗り換えで歩くのは ${a.transfer_m}m まで（停留所どうしの距離から作り、時刻表データの transfers.txt は使っていない）。乗るだけ・降りるだけの停留所（pickup_type・drop_off_type）は時刻表データのとおりに扱う` +
       (KUMA ? "" : `（5 つの時刻表データでは、始発で降りる・終点で乗る所だけが不可）`),   // 高知市の 5 本を調べた結果。熊本市の 7 本は調べていない
     `乗り換えの余裕は ${a.slack_s / 60} 分`,
-    `病院にいる時間（受付から会計まで）は ${a.stay_short_s / 3600}〜${a.stay_long_s / 3600} 時間。◎と「乗換」は ${a.stay_long_s / 3600} 時間、○は ${a.stay_short_s / 3600} 時間いても帰れる`,
+    `病院にいる時間（受付から会計まで）は ${a.stay_short_s / 3600}〜${a.stay_long_s / 3600} 時間。「往復できる」は ${a.stay_long_s / 3600} 時間、「滞在が短ければ」は ${a.stay_short_s / 3600} 時間いても帰れる`,
     `「歩いて行ける」は家と病院が直線で ${a.home_m}m 以内`,
-    `病院を開いたときの「通院の例」は、受付の終わりに間に合う便の最も少ない乗る回数までの便に限り、受付の始まりまでに着く便（間に合わなければ最も早く着く便。始まりの 1 時間以上前に着くなら、締めの ${TIGHT_S / 60} 分前までに着く後の便）で行き、判定と同じ時間（◎と「乗換」は ${a.stay_long_s / 3600} 時間、○は ${a.stay_short_s / 3600} 時間）病院にいたあとに家に最も早く着く便で帰る。最も早い便でも受付の締めの ${TIGHT_S / 60} 分前より後にしか着けないときは書き添える（判定は変えない）`,
+    `病院を開いたときの「通院の例」は、受付の終わりに間に合う便の最も少ない乗る回数までの便に限り、受付の始まりまでに着く便（間に合わなければ最も早く着く便。始まりの 1 時間以上前に着くなら、締めの 10 分前までに着く後の便）で行き、判定と同じ時間（「往復できる」は ${a.stay_long_s / 3600} 時間、「滞在が短ければ」は ${a.stay_short_s / 3600} 時間）病院にいたあとに家に最も早く着く便で帰る。最も早い便でも受付の締めの 10 分前より後にしか着けないときは書き添える（判定は変えない）`,
     `道のりには、乗り換えで歩いて ${a.hospital_stop_m}m の外の停留所へ行くために、1 停留所だけ乗る形（乗る区間が 1 分ほど）が出ることがある。決まりには合っているが、人なら歩く所`,
   ].map((t) => `<li>${t}</li>`).join("");
   if (KUMA) { $("credits").innerHTML = creditsKuma(); return; }
@@ -839,12 +955,15 @@ function dateRange() {
 function saveHash() {
   const p = new URLSearchParams();
   if (state.home) { p.set("lat", state.home.lat.toFixed(5)); p.set("lon", state.home.lon.toFixed(5)); }
+  if (state.nearFrom) p.set("near", `${state.nearFrom.name},${state.nearFrom.walk}`);
   if (state.userWhen) {
     if (state.date) p.set("date", state.date); else p.set("wd", state.day);
     if (state.t !== null) p.set("t", hhmm(state.t).replace(":", ""));
   }
   p.set("dept", state.dept ?? "");
-  history.replaceState(null, "", "#" + (KUMA ? `${CITY}&` : "") + p.toString());
+  if (screenNow() === "open") p.set("h", state.sel);
+  if (screenNow() === "area") p.set("view", "area");
+  history.replaceState(history.state, "", "#" + (KUMA ? `${CITY}&` : "") + p.toString());
 }
 
 // ---------- 家の場所を探す ----------
@@ -855,6 +974,8 @@ let findAbort = null;
 let found = [];
 // 手元の住所データ（ABR）。町字の一覧は最初の検索で読み、番地の点は町字ごとに引いたときだけ読む
 const addrData = { towns: null, files: new Map(), cityTowns: null, cityTownsSrc: null };
+let townsF = null;
+const townsP = () => (townsF ??= fetch("data/addr/towns.json").then((r) => r.json()));   // 高知市の町字の一覧。地図に置く町の名前にも使う
 async function localAddr(q) {
   if (KUMA) {   // 熊本市（試し）：町名・丁目まで（site/addr_town.js）。候補はどれも町名までなので、地図を寄せて「ここを家にする」を出す
     if (!addrData.cityTowns) {
@@ -863,7 +984,7 @@ async function localAddr(q) {
     }
     return townFind(addrData.cityTowns, q).filter((f) => pointInRing(f.lon, f.lat, state.ring));
   }
-  if (!addrData.towns) addrData.towns = prepTowns(await fetch("data/addr/towns.json").then((r) => r.json()));
+  addrData.towns ??= prepTowns(await townsP());
   const load = (id) => {
     if (!addrData.files.has(id)) addrData.files.set(id, fetch(`data/addr/t/${id}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null));
     return addrData.files.get(id);
@@ -951,8 +1072,7 @@ function setupFind() {
       return;
     }
     if (f.kind === "hosp") {
-      if (f.lat && f.lon) map.setView([f.lat, f.lon], 15);   // 位置の情報が無い病院は寄せない（F6）
-      openHospital(f.id, true);
+      openHospital(f.id);
       $("find-status").textContent = `「${f.label}」を開きました。`;
       return;
     }
@@ -964,9 +1084,8 @@ function setupFind() {
       showMapOnPhone();
       return;
     }
-    setHome(f.lat, f.lon, true, true, `「${f.label}」`);
+    setHome(f.lat, f.lon, { name: { name: f.label, stop: f.kind === "stop" } });
     $("find-status").textContent = `「${f.label}」を家の場所にしました。違うときは、地図を押して直せます。`;
-    showResult();
   });
   $("here").addEventListener("click", () => {
     if (!("geolocation" in navigator)) {
@@ -976,13 +1095,8 @@ function setupFind() {
     $("find-status").textContent = "今いる場所を調べています…（ブラウザが位置を使ってよいか聞きます）";
     navigator.geolocation.getCurrentPosition((pos) => {
       const { latitude: lat, longitude: lon } = pos.coords;
-      setHome(lat, lon, true, true, "今いる場所");
-      if (state.home && state.home.lat === lat) {
-        $("find-status").textContent = "今いる場所を家の場所にしました。違うときは、地図を押して直せます。";
-        showResult();
-      } else {
-        $("find-status").textContent = `今いる場所は${CITY_NAME}の外のようです。住所で探すか、地図を押してください。`;
-      }
+      $("find-status").textContent = setHome(lat, lon, { name: { name: "今いる場所" } }) ? "今いる場所を家の場所にしました。違うときは、地図を押して直せます。"
+        : `今いる場所は${CITY_NAME}の外のようです。住所で探すか、地図を押してください。`;
     }, (err) => {
       $("find-status").textContent = err.code === err.PERMISSION_DENIED
         ? "位置を使う許可がありませんでした。住所で探すか、地図を押してください。"
@@ -1017,8 +1131,9 @@ function takePick(lat, lon) {
   map.setView([pos.lat, pos.lon], 15);
   pickHome(L.latLng(pos.lat, pos.lon), `「${esc(pk.label)}」のあたり（町の代表の位置）です。家の場所を地図で${TOUCH_ONLY ? "押して" : "クリックして"}選ぶか、ここを家にします。`);
   $("find-status").textContent = `「${pk.label}」のあたりに地図を寄せました。家の場所を地図で${TOUCH_ONLY ? "押して" : "クリックして"}選んでください。`;
-  $("home").textContent = `家の場所を探すか、地図で押してください（${CITY_NAME}の中）。`;
-  render();
+  say(`家の場所を探すか、地図で押してください（${CITY_NAME}の中）。`);
+  state.moved = true;
+  show();
   return true;
 }
 
@@ -1054,86 +1169,77 @@ function localFind(q) {
   return out.slice(0, 8);
 }
 
-// 探した結果を見える所に出す（11/21：スマホでは結果が画面の下にあり、押しても何も変わらないように見えた）。
-// スマホでは入力欄を画面の上に寄せ、キーボードを閉じる
+// 縦の並びでは、探した結果が画面の下に隠れないように入力欄を画面の上に寄せ、キーボードを閉じる
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
 function revealFound() {
-  const phone = matchMedia("(max-width: 860px)").matches;
-  if (phone && document.activeElement === $("q")) $("q").blur();
-  $(phone ? "find" : "found").scrollIntoView({ block: phone ? "start" : "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  if (PC.matches) return;
+  $("q").blur();
+  $("find").scrollIntoView({ block: "start", behavior: calm.matches ? "auto" : "smooth" });
 }
-
-// スマホの縦並び（地図が上）では、家を選んだら地図を見せる
 function showMapOnPhone() {
-  if (matchMedia("(max-width: 860px)").matches) {
-    $("map").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-  }
-}
-
-// 家が決まったら（探す候補・見本の家・地図・今いる場所。# から読んだときは除く）、結果の枠（#quick）を画面の上端近くへ
-// （11/28 回 6 の F2、見直し役「PC で家を決めても欄が結果へ動かない」）。PC は右の欄、スマホ（縦並び）はページが動く。
-// 11/27 まではスマホでは地図を見せていた（showMapOnPhone。町名まで寄せるとき・「地図で見る」は今も地図を見せる）
-// 結果の枠を上端に置いても一覧の 1 行目が画面に入らないとき（測ると PC で約 1,400px、スマホで約 1,900px 離れる）は、
-// 件数の要約（#summary のある一覧の見出し）を上端に置く（決め事 r6 の G2：押す回数を増やさずに要約と一覧の 1 行目が画面に入る）
-function showResult() {
-  if (!state.comp || $("quick").hidden) return;
-  const phone = matchMedia("(max-width: 860px)").matches;
-  const h = phone ? innerHeight : document.querySelector(".panel").clientHeight;
-  const row = document.querySelector("#list details");
-  const fits = row && row.getBoundingClientRect().bottom - $("quick").getBoundingClientRect().top < h - 16;
-  $(fits ? "quick" : "list-h").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  if (!PC.matches) $("map").scrollIntoView({ block: "start", behavior: calm.matches ? "auto" : "smooth" });
 }
 
 // ---------- 家 ----------
-// name は一覧の上の「家：…」の 1 行に出す名前（11/28 回 7 の R5。探した候補・見本の家・今いる場所。地図で押したときなどは null）
-function setHome(lat, lon, save = true, fit = true, name = null) {
-  if (!state.base) return;
-  state.nearFrom = null;
+// sel＝家と一緒に開く病院。name＝家の呼び名 { name, sample（見本の家）, stop（停留所） }。地図で押したときなどは null。near＝停留所の近くを仮の家にしたときの { name, walk（分） }
+function setHome(lat, lon, { fit = true, name = null, near = null, sel = null, save = true } = {}) {
+  map.closePopup();
   if (!pointInRing(lon, lat, state.ring)) {
-    $("home").textContent = `${CITY_NAME}の外です。${CITY_NAME}の中（点線の内側）を押してください。`;
-    $("home").classList.add("warn");
-    return;
+    const out = `${CITY_NAME}の外です。${CITY_NAME}の中（点線の内側）を押してください。`;
+    if (!state.comp) say(out);
+    else if (map.getBounds().contains([lat, lon])) popup([lat, lon], `<p>${esc(out)}</p>`);
+    return false;
   }
-  state.home = { lat, lon };
-  state.homeName = name;
-  // 熊本市（試し）は表が無いので、時刻表から一日の値を出す（day.js。高知の表と家 150 × 67 院で食い違い 0、熊本は Python と 0）
-  state.comp = KUMA ? composeTT(state.tt, state.base, lat, lon) : compose(state.base, lat, lon);
-  layers.home.clearLayers();
-  L.circle([lat, lon], { radius: state.base.assumptions.home_m, color: "#1f5fbf", weight: 1, fillOpacity: 0.06, interactive: false }).addTo(layers.home);
-  for (const [, i] of state.comp.stops) {
-    const [, slat, slon] = state.base.stops[i];
-    L.marker([slat, slon], { icon: L.divIcon({ className: "", html: '<div class="stop-dot"></div>', iconSize: [8, 8] }), interactive: false }).addTo(layers.home);
-  }
-  L.marker([lat, lon], { icon: L.divIcon({ className: "", html: '<div class="home-icon">家</div>', iconSize: [34, 34] }), interactive: false, zIndexOffset: 1000 }).addTo(layers.home);
-  const hs = state.comp.stops;
-  if (hs.length === 0) {
-    const near = nearestStopTo(lat, lon);
-    $("home").innerHTML = `この場所から ${state.base.assumptions.home_m}m 以内に、時刻表データに載っているバス停・電停がありません。` +
-      (near ? `いちばん近いのは「${esc(near[0])}」で、直線で約 ${Math.round(near[1] / 10) * 10}m（歩いて約 ${minutes(walkSec(near[1], state.base.assumptions))} 分）です。` +
-        ` <button type="button" class="near-btn" data-near="${near[2]},${near[3]}" data-name="${esc(near[0])}" data-walk="${minutes(walkSec(near[1], state.base.assumptions))}">「${esc(near[0])}」の近くを家にして調べる</button>` : "") +
-      (KUMA ? `<br>（JR の駅や、この地図に時刻表データを入れていない乗り物（乗合タクシーなど）がある地区かもしれません。）`
-        : `<br>（市の乗合タクシー（予約制）や JR がある地区かもしれません。これらは時刻表データ（GTFS）が無く、この地図に入っていません。）`);
-    $("home").classList.add("warn");
-  } else {
-    const nearest = hs.reduce((a, b) => (b[2] < a[2] ? b : a));
-    const names = [...new Set(hs.map(([, i]) => state.base.stops[i][0]))];
-    $("home").innerHTML = `家から ${state.base.assumptions.home_m}m 以内のバス停・電停：<b>${names.length} か所</b>（いちばん近いのは「${esc(state.base.stops[nearest[1]][0])}」、歩いて約 ${minutes(nearest[2])} 分）`;
-    $("home").classList.remove("warn");
-  }
-  layers.route.clearLayers();
-  render();
-  if (fit) fitHospitals();
+  const comp = compAt(lat, lon);
+  if (sel || (screenNow() !== "open" && state.comp)) state.sel = sel;   // 家を選び直したら一覧から。家が決まる前に開いた病院だけは、続きを見せる
+  Object.assign(state, { home: { lat, lon }, homeName: name, nearFrom: near, comp, nearStop: comp.stops.length ? null : nearestStopTo(lat, lon), tables: null, step: null, seek: false });
+  state.more.clear();
+  show(fit);
+  scrollTo(0, 0);
   if (save) saveHash();
+  return true;
+}
+// 高知市は表から、ほかの市は時刻表から（day.js）、一日の値を出す
+const compAt = (lat, lon) => (KUMA ? composeTT(state.tt, state.base, lat, lon) : compose(state.base, lat, lon));
+// 家の呼び名：field＝見出しの帯の欄、plate＝地図の名札と読み上げ
+function homeNames() {
+  const { name, sample, stop } = state.homeName ?? {}, near = state.nearFrom;
+  if (near) return { field: `${near.name}の近く`, plate: `${near.name}（仮の家）` };
+  return { field: name ? `${name}${sample ? "（見本）" : ""}` : "選んだ場所", plate: sample || stop ? `${name}の家` : "家" };
+}
+const nearestHomeStop = () => state.comp.stops.reduce((x, y) => (y[2] < x[2] ? y : x));
+const noHomeStop = () => !!state.comp && state.comp.stops.length === 0;
+// いちばん近い停留所 [名前, 直線の m, 緯度, 経度]。時刻表の全部の標柱から測る
+function nearestStopTo(lat, lon) {
+  let best = null;
+  for (const [name, slat, slon] of state.tt.stops) {
+    const m = distM(lat, lon, slat, slon);
+    if (best === null || m < best[1]) best = [name, m, slat, slon];
+  }
+  return best;
 }
 
-// 家を決めたら、色の付いた病院の点（受付の情報がある病院）が全部入るように地図を寄せる。家も入れる（11/21）。
-// 11/21 までは家のまわりに寄せたままで、町の中の 3 つほどしか見えなかった
-function fitHospitals() {
-  const pts = [[state.home.lat, state.home.lon]];
-  state.base.hospitals.forEach((h, i) => { if (!["受付なし", "未設定", "位置の情報なし"].includes(judge(h, i).kind)) pts.push([h.lat, h.lon]); });
-  map.fitBounds(L.latLngBounds(pts), { padding: [20, 20], maxZoom: 15 });
+// 家の場所についての答え（#home）。近くに停留所が無い家だけ、図の代わりに大きく出す。ふだんは読み上げだけで、目には一覧の下（listNote）で見せる
+const stopsText = () => {
+  const { base, comp } = state, near = nearestHomeStop();
+  return `家から ${base.assumptions.home_m}m 以内のバス停・電停：${new Set(comp.stops.map(([, i]) => base.stops[i][0])).size} か所（いちばん近いのは「${base.stops[near[1]][0]}」、歩いて約 ${minutes(near[2])} 分）`;
+};
+function homeHtml() {
+  const { base, nearStop } = state;
+  if (!nearStop) return `<p>${esc(stopsText())}</p>`;
+  const [name, m, lat, lon] = nearStop, walk = minutes(walkSec(m, base.assumptions));
+  return `<h2>${PART ? "家の近くに時刻表データの停留所なし" : `家から ${base.assumptions.home_m}m 以内に停留所がありません`}</h2>` +
+    `<p>いちばん近い停留所は<b>${esc(name)}</b>。直線で約 ${m < 1000 ? `${Math.round(m / 10) * 10}m` : `${(m / 1000).toFixed(1)}km`}、歩いて約 ${walk} 分です。</p>` +
+    `<button type="button" class="near-btn" data-near="${lat},${lon}" data-name="${esc(name)}" data-walk="${walk}">${esc(name)}の近くを家にして調べる</button>` +
+    `<p class="small">${KUMA ? "JR の駅や、この地図に時刻表データを入れていない乗り物（乗合タクシーなど）がある地区かもしれません。" : "市の乗合タクシー（予約制）、病院の送迎バス、JR は計算に入っていません。<br>使えることがあります。"}</p>`;
+}
+// 最初の画面に出す 1 行（読み込み中・市の外など）
+function say(text) {
+  $("home").className = "home busy";
+  $("home").textContent = text;
 }
 
-// ---------- 一覧と地図の点 ----------
+// ---------- 1 院ごとの判定と便 ----------
 // 家を出る時刻を決めたときは、a・a1 を「その時刻に出て最も早く着く時刻」に差し替える（now.js）
 function updateNow() {
   if (!state.comp || state.t === null) { state.nowArr = null; state.nowKey = ""; return; }
@@ -1148,169 +1254,581 @@ function rOf(i) {
   return { ...r, a: state.nowArr.a[i], a1: state.nowArr.a1[i] };
 }
 
-function judge(h, i) {
+function judge(h, i, t = state.t, r = t === null ? state.comp?.hospitals[i] : rOf(i)) {
   if (noPos(h)) return { kind: "位置の情報なし", windows: [] };
   if (!state.comp) {
     const ws = windowsFor(h, state.day, state.dept);
     if (!ws.length) return { kind: "受付なし", windows: [] };
-    if (state.t !== null && ws.every((w) => hm(w[1]) <= state.t)) return { kind: "受付は終わり", windows: ws.map((w) => ({ w, v: "受付は終わり" })) };
+    if (t !== null && ws.every((w) => hm(w[1]) <= t)) return { kind: "受付は終わり", windows: ws.map((w) => ({ w, v: "受付は終わり" })) };
     return { kind: "未設定", windows: [] };
   }
-  return hospitalVerdictAt(state.base.assumptions, h, rOf(i), state.day, state.dept, state.t);
+  return hospitalVerdictAt(state.base.assumptions, h, r, state.day, state.dept, t);
+}
+// 1 院の便（trips.js の dayRow）。受付は終わりの院も、着く時刻を見せるので、その時刻からの行きを足す
+function tripsOf(i, j, t) {
+  const { base, tables, day, dept } = state, o = dayRow(base, tables, i, j, day, dept, t);
+  return tables && j.kind === "受付は終わり" ? { ...o, row: rowTrips(tables, i, { direct: false, ok: false, win: [0, 0], stay: 0, t }) } : o;
+}
+// 画面のどこも、この並びから引く。便の表がまだ無い間は o が null
+function rowAt(h, i, t = state.t, j = judge(h, i)) {
+  const { comp, tables, nowArr } = state;
+  return { h, i, j, kind: j.kind, name: state.names[i], dist: comp?.hospitals[i].m ?? 0, o: comp && !tables ? null : tripsOf(i, j, t), arrive: !comp || t === null ? null : tables ? arriveOf(tables, i, t) : nowArr.a[i] };
+}
+const rowOf = (id) => state.rows.find((q) => q.h.id === id);
+// つまみを動かしている間の 1 院。着く時刻は便の表から引く（時刻表を流し直さない）
+function rowAtTime(q, t) {
+  const { any, one } = state.tables, r = state.comp.hospitals[q.i];
+  return rowAt(q.h, q.i, t, judge(q.h, q.i, t, t === null ? r : { ...r, a: arriveFrom(any[q.i].go, t), a1: arriveFrom(one[q.i].go, t) }));
+}
+// words.js に渡す、1 院ごとの値
+const wordsOf = (q, step) => ({
+  asm: state.base.assumptions, kind: q.kind, part: PART, day: state.day, dept: state.dept, home: homeNames().plate, name: q.name, dist: q.dist, near: state.nearFrom?.walk, noStop: noHomeStop(),
+  depts: state.dept || !q.h ? null : windowsFor(q.h, state.day, null),
+  arrive: q.arrive, more: state.tables && q.o ? moreTrips(state.tables, q.i, q.o, state.base.assumptions) : { go: [], back: [], sooner: null }, step,
+});
+const nearHome = () => ({ near: state.nearFrom?.walk });
+const roundOf = (n) => (n["乗り換えなしで往復"] || 0) + (n["乗り換えれば往復"] || 0);
+
+// 便の表は家ごとに 1 回、軸の端と時刻ごとの往復できる院の数は、曜日か診療科が替わるたび
+const HOURS = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+function setTables() {
+  const { base, comp, tt, day, dept } = state, key = `${day},${dept}`;
+  if (state.tables && state.dayKey === key) return;
+  state.tables ??= dayTables(tt, base, comp.stops);
+  state.dayKey = key;
+  state.ends = span(base.hospitals.map((h, i) => dayRow(base, state.tables, i, judge(h, i, null), day, dept)));
+  state.rounds = kindsByTime(base, comp, state.tables, day, dept, HOURS.map((q) => q * 3600)).map(roundOf);
 }
 
-function render() {
-  const { base } = state;
+// ---------- 画面 ----------
+const PC = matchMedia("(min-width: 1200px)");      // 2 列にする幅（style.css と同じ）
+const app = document.querySelector(".app");
+const screenNow = () => document.body.dataset.screen;
+const painted = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r)));   // 次の描画が済むまで待つ
+const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
+
+// 全部を描き直す。便の表がまだ無ければ、先に判定と文を出し、描画の後に計算して足す。fit＝地図の窓も合わせる
+async function show(fit = false) {
+  const { base, comp } = state;
+  if (!base) return;
   updateNow();
   updateBurden();
-  const rows = base.hospitals.map((h, i) => ({ h, i, j: judge(h, i), r: rOf(i) }));
-  rows.sort((x, y) => ORDER.indexOf(x.j.kind) - ORDER.indexOf(y.j.kind) || (x.r?.m ?? 0) - (y.r?.m ?? 0) || x.h.name.localeCompare(y.h.name, "ja"));
-  for (const { h, j } of rows) {
-    const m = markers.get(h.id);
-    if (!m) continue;   // 位置の情報なし
-    m.setIcon(markerIcon(j.kind, h.id === state.sel, j.kind === "受付なし"));
-    m.setZIndexOffset(j.kind === "受付なし" ? -100 : 0);
+  if (state.tables) setTables();
+  state.rows = base.hospitals.map((h, i) => rowAt(h, i));
+  const next = state.view === "area" ? "area" : state.seek || !(comp || state.sel) ? "start" : state.sel ? "open" : "list";
+  if (screenNow() === "list" && next !== "list") state.listAt = [scrollY, $("list-box").scrollTop];
+  document.body.dataset.screen = next;
+  keepPlace();
+  document.body.toggleAttribute("data-t", state.t !== null);
+  document.body.toggleAttribute("data-near", !!state.nearFrom);
+  fillBar();
+  fillLegend();
+  if (screenNow() === "list") fillList();
+  if (screenNow() === "open") fillOpen();
+  else { $("day-chart").innerHTML = ""; state.chart = null; }
+  if (screenNow() === "start") fillStart();
+  fillLeave();
+  if (fit) state.moved = false;
+  if (fit) fitMap();
+  drawUnder();
+  redraw();
+  if (!comp || state.tables) return;
+  await painted();
+  if (state.comp !== comp || state.tables) return;
+  setTables();
+  show();
+}
+addEventListener("resize", () => { show(); fitMap(); });
+
+// 端末の「戻る」で 1 つ前の画面に戻れるように、画面が替わるたびに履歴を 1 つ足し、開いた病院と地区ごとの画面は # にも書く
+// （開いたまま別の院へ替えるときは足さない）。履歴に入れるのは { screen, sel, from }。from＝直前の画面
+function keepPlace() {
+  const screen = screenNow(), { sel } = state, was = history.state;
+  if (was?.screen === screen && was.sel === sel) return;
+  if (!was) { history.replaceState({ screen, sel }, ""); return; }
+  if (was.screen === screen) history.replaceState({ ...was, sel }, ""); else history.pushState({ screen, sel, from: was.screen }, "");
+  saveHash();
+}
+addEventListener("popstate", ({ state: s }) => {
+  if (!s || !state.base || cityOf(location.hash) !== CITY) return;   // # を替えたときは null。市が替わるときは、すぐ後の hashchange が読み直す
+  for (const d of document.querySelectorAll("dialog[open]")) d.close();
+  if (!state.comp && s.screen !== "start" && location.hash.includes("lat=")) return location.reload();   // 読み直した後に進むと、家は # にしか無い
+  const was = state.sel;
+  Object.assign(state, { sel: s.sel, step: null, seek: s.screen === "start" });
+  setView(s.screen === "area" ? "area" : "hosp");
+  settle(was);
+  if (location.hash) saveHash();   // 開いている間に替えた曜日や時刻を、戻った先の # にも書く
+});
+// 画面が替わった後の、スクロールの位置と focus。was＝それまで開いていた病院
+function settle(was) {
+  const screen = screenNow();
+  scrollTo(0, screen === "list" ? state.listAt[0] : 0);
+  if (screen === "open") {
+    $("lower").scrollTop = 0;
+    $("open-h").focus({ preventScroll: true });
+  } else if (screen === "list") {
+    $("list-box").scrollTop = state.listAt[1];
+    document.querySelector(`#list [data-id="${was}"]`)?.focus({ preventScroll: true });
   }
-  const cnt = new Map();
-  for (const { j } of rows) cnt.set(j.kind, (cnt.get(j.kind) || 0) + 1);
-  $("summary").textContent = state.comp
-    ? ORDER.filter((k) => cnt.get(k) && k !== "未設定").map((k) => `${sumLabel(k)} ${cnt.get(k)}` +
-      (k === "行けない" && noHomeStop() ? `（家の近く（${base.assumptions.home_m}m 以内）に${PART ? "時刻表データの" : ""}バス停・電停が無いため）` : "")).join("・")
-    : `${base.hospitals.length} 件` + (cnt.get("位置の情報なし") ? `（うち位置の情報なし ${cnt.get("位置の情報なし")}）` : "");
-  const open = state.sel;
-  fillQuick();
-  listNote();
-  homeLine();
-  $("list").innerHTML = rows.map(({ h, i, j, r }) => `
-    <details class="item${h.id === open ? " sel" : ""}" data-id="${h.id}"${h.id === open ? " open" : ""}>
-      <summary><span class="badge ${KIND[j.kind].cls}" aria-hidden="true">${KIND[j.kind].glyph}</span><span class="name">${esc(h.name)}${state.info?.h?.[h.id]?.caution ? `<span class="caution-tag">閉院の可能性</span>` : ""}</span><span class="sub">${showVlabel(j.kind) ? `<b class="vlabel">${esc(rowLabel(j.kind))}</b>　` : `<span class="visually-hidden">${j.kind === "未設定" ? "家を選ぶと判定します" : esc(vlabel(j.kind))}：</span>`}${tmHtml(esc(subline(h, i, j, r)))}</span></summary>
-      <p class="tomap-row"><button type="button" class="tomap" data-tomap="${h.id}">地図で見る</button></p>
-      <div class="body" data-body="${h.id}"></div>
-      <p class="close-row"><button type="button" class="close-btn" data-close="${h.id}">${esc(h.name)}を閉じる</button></p>
-    </details>`).join("");
-  document.querySelectorAll("#list details").forEach((d) => {
-    d.addEventListener("toggle", () => {
-      if (d.open) { selectHospital(d.dataset.id); fillBody(d.dataset.id); }
-      else if (state.sel === d.dataset.id) { state.sel = null; layers.route.clearLayers(); restyle(); }
+}
+function openHospital(id) {
+  map.closePopup();
+  Object.assign(state, { sel: id, step: null, seek: false });
+  show(true);
+  settle();
+}
+function toList() {
+  if (history.state.from === "list") return history.back();
+  const was = state.sel;
+  Object.assign(state, { sel: null, step: null, seek: false });
+  show(true);
+  settle(was);
+}
+// 「変える」：最初の画面の探す欄へ戻る。家はそのままなので、探さずに一覧へも戻れる
+function toFind() {
+  state.seek = true;
+  show(true);
+  scrollTo(0, 0);
+  $("q").focus();
+}
+
+document.addEventListener("click", (e) => {
+  const at = (k) => e.target.closest(`[data-${k}]`);
+  const near = at("near"), row = at("id"), more = at("more"), step = at("step");
+  if (near) setHome(...near.dataset.near.split(",").map(Number), { near: { name: near.dataset.name, walk: Number(near.dataset.walk) } });
+  else if (row) openHospital(row.dataset.id);
+  else if (more) openMore(more.dataset.more);
+  else if (step) takeStep(...step.dataset.step.split(","));
+  else if (at("tolist")) toList();
+  else if (at("tofind")) toFind();
+  else if (at("notime")) setTime(null);
+  else if (at("at")) setTime(hm(at("at").dataset.at));
+  else if (at("hinfo")) openInfo();
+  else if (at("about")) $("about").showModal();
+  if (!e.target.closest("#city-d")) $("city-d").open = false;
+});
+
+// 判定の印と言葉。一部だけの市では「行けない」を「見つからない」の印で出す
+const markOf = (kind) => (PART && kind === "行けない" ? "見つからない" : kind);
+const icon = (kind) => `<span class="mk">${mark(markOf(kind), 22)}</span>`;
+const word = (kind, where) => kindWord(kind, where, { part: PART, dept: state.dept });
+const paint = (parts) => parts.map(({ color, text }) => (color ? `<b class="${color}">${esc(text)}</b>` : esc(text))).join("");
+
+// 見出しの帯の家の欄と、知らせの帯
+function fillBar() {
+  const { comp, homeName, nearFrom } = state, { field } = homeNames(), el = $("home-line");
+  el.hidden = !comp;
+  if (comp) {
+    const full = homeName || nearFrom || !comp.stops.length ? field : `${field}（いちばん近い停留所「${state.base.stops[nearestHomeStop()[1]][0]}」）`;
+    el.innerHTML = `<span class="hb-l">家</span><b title="${esc(full)}">${esc(field)}</b><button type="button" data-tofind>変える</button>`;
+    const b = el.querySelector("b");
+    if (homeName?.sample && b.scrollWidth > b.clientWidth) b.textContent = homeName.name;
+    $("home").className = state.seek ? "home busy" : comp.stops.length ? "home" : "home warn";
+    $("home").innerHTML = state.seek ? `<button type="button" class="link" data-tolist>一覧に戻る</button>` : homeHtml();
+  }
+  // 選んでいる日付と診療科は、欄に入るように「今日」と院の数を省く
+  for (const o of $("day").options) if (o.dataset.t) o.textContent = o.selected ? o.dataset.t : `${o.dataset.t} 今日`;
+  for (const o of $("dept").options) if (o.value) o.textContent = o.selected ? o.value : `${o.value}（${o.dataset.n}）`;
+  $("when-open").textContent = `${state.date ? mdw(state.date) : `${state.day}曜`}・${state.dept ?? "どの科でも"}`;
+  $("near-note").hidden = !nearFrom;
+  if (nearFrom) $("near-note").textContent = `家は「${nearFrom.name}」の近くに仮に置いています。本当の家からはここまで歩いて約 ${nearFrom.walk} 分かかるので、家を出る時刻はその分早くなります。`;
+  $("late-note").hidden = !(comp && homeName?.t && state.t === null);
+  if (homeName?.t) $("late-note").innerHTML = `${esc(homeName.name)}は帰りが早い。<button type="button" class="link" data-at="${homeName.t}">${Number(homeName.t.slice(0, 2))} 時に出る</button>`;
+  $("when").innerHTML = comp && state.reason ? whenNote(state.reason) : "";
+}
+
+// 印の見方と院の数。1 院も無い判定は出さない
+const LEGEND = [...VERDICTS5, "受付は終わり", "歩いて行ける", "停留所が遠い", "受付なし"];
+function countKinds(rows = state.rows) {
+  const n = {};
+  for (const { kind } of rows) n[kind] = (n[kind] || 0) + 1;
+  return n;
+}
+function fillLegend() {
+  const n = countKinds(), demo = screenNow() === "start" && state.demo, on = !!state.comp && !state.seek;
+  const items = (kinds, m) => kinds.filter((k) => m[k]).map((k) => `<li data-kind="${k}">${icon(k)}<span>${esc(word(k, "legend"))} ${m[k]}</span></li>`).join("");
+  $("legend-n").textContent = demo ? `${demo.c.home}から往復できる ${roundOf(demo.n)} 院` : on ? `${noHomeStop() ? "バスで" : ""}往復できる病院は ${roundOf(n)} 院` : "";
+  $("legend-list").innerHTML = demo ? items(ROUND, demo.n) : on ? items(LEGEND, n) : "";
+  $("summary").textContent = state.comp ? ORDER.filter((k) => n[k]).map((k) => `${word(k, "full")} ${n[k]}`).join("・") : "";
+}
+
+// ---------- 最初の画面 ----------
+// 見本：見本の家から 1 院への、水曜・内科・時刻を決めない 1 日。先に題と探す欄を見せ、重い計算は描画の後に 1 つずつ済ませて足す
+async function addDemo() {
+  const { base, tt } = state, home = demoHome();
+  plateBox.hidden = !home;
+  if (!home) { state.demo = null; return; }
+  await painted();
+  fillSamples();
+  try { state.demo = await makeDemo(base, tt, home); } catch (err) { state.demo = null; console.error("見本", err); }
+  if (screenNow() !== "start") return;
+  show();
+  if (!state.moved) fitMap();
+}
+async function makeDemo(base, tt, home) {
+  const day = "水", dept = "内科", asm = base.assumptions, comp = compAt(home.lat, home.lon);
+  const rows = base.hospitals.filter((h) => !noPos(h)).map((h) => {
+    const i = base.hospitals.indexOf(h), j = hospitalVerdictAt(asm, h, comp.hospitals[i], day, dept, null);
+    return { h, i, j, kind: j.kind, name: state.names[i], dist: comp.hospitals[i].m };
+  });
+  // 病院は決めてあればそれ、なければ乗り換えて往復できる、いちばん近い院（無ければ乗り換えなしの院）
+  const near = (kind) => rows.filter((q) => q.kind === kind).sort((p, q) => p.dist - q.dist)[0], q = rows.find((x) => home.to && x.name === home.to) ?? near("乗り換えれば往復") ?? near("乗り換えなしで往復");
+  if (!q) return null;
+  await painted();
+  const tables = dayTables(tt, base, comp.stops);
+  q.o = dayRow(base, tables, q.i, q.j, day, dept);
+  if (!KUMA) state.shapes ??= await loadShapes();
+  await painted();
+  const c = { asm, kind: q.kind, part: PART, day, dept, depts: null, home: `${sampleName(home).name}の家`, name: q.name, dist: q.dist, arrive: null, more: moreTrips(tables, q.i, q.o, asm) };
+  return { home, day, dept, tables, rows, q, c, n: countKinds(rows), ...modelOf(q.h, q.o, comp) };
+}
+// 見本の家のボタン（家の印・名札・1 日の便の目盛り）。便は、家の近くの停留所を最初に出る時刻で 1 便 1 本。高知市は SAMPLES、名前を出すほかの市は
+// samples.js（scripts/sample_homes.py）の 2 つ
+function fillSamples() {
+  const { base, tt: T } = state;
+  const days = samples().map((s) => {
+    const near = new Set(homeStops(base, s.lat, s.lon).map(([, i]) => i));
+    return near.size ? departures(T, near).map((v) => v / 3600) : null;   // null＝近くに停留所が無い
+  });
+  const t0 = Math.min(5, ...days.flatMap((d) => d ?? [])), t1 = Math.max(24, ...days.flatMap((d) => d ?? []));
+  if (KUMA) document.querySelector(".s-hint.small .pc").textContent = "便の数と目盛りは、家の近くを 1 日に出るバスと電車";
+  plateBox.replaceChildren(...samples().map((s, k) => {
+    const b = document.createElement("button"), own = s === demoHome(), day = days[k], many = day?.length.toLocaleString("ja-JP");
+    b.type = "button";
+    b.className = own ? "bare own" : "";
+    b.setAttribute("aria-label", `見本の家：${s.label}。${day ? `家の近くを出るバスと${KUMA ? "" : "路面"}電車は 1 日 ${many} 便` : "停留所なし"}。押すとこの家で試せます`);
+    b.innerHTML = `<svg class="hs" width="1" height="1">${house([0, 0], 1)}</svg><b>${esc(sampleName(s).name)}<span class="ie">の家</span></b><svg class="ar" width="12" height="9" viewBox="0 0 12 9"><path d="M6 0L12 9H0z" fill="#121C2B"/></svg> <span class="dn">${day ? `1 日 <b>${many}</b> 便` : "停留所なし"}</span>` +
+      `<svg class="tk" width="108" height="13" viewBox="0 0 108 13"><path d="${(day ?? []).map((t) => `M${((t - t0) / (t1 - t0) * 108).toFixed(1)} 11v-10`).join("")}" stroke="#14305C" stroke-width=".9"/>${own ? "" : `<path d="M0 12H108" stroke="#121C2B" stroke-width="2.4"/>`}</svg>`;
+    b.addEventListener("click", () => {
+      if (own && state.demo) return openDemo();
+      if (state.t !== null) Object.assign(state, { t: null, userWhen: true, reason: null });
+      $("time").value = "";
+      setHome(s.lat, s.lon, { name: sampleName(s) });
     });
-  });
-  if (open) fillBody(open);
+    return b;
+  }));
+}
+// 見本の結果を出した条件（水曜・内科、時刻は決めない）のまま、その家の一覧か病院を開く
+function openDemo(id) {
+  const { home, day, dept, tables } = state.demo;
+  Object.assign(state, { day, dept, date: null, t: null, userWhen: true, reason: null });
+  fillDays();
+  $("dept").value = dept;
+  setHome(home.lat, home.lon, { name: sampleName(home), sel: id });
+  state.tables = tables;
+  show(true);
+  settle();
+}
+$("sample-open").addEventListener("click", () => openDemo(state.demo.q.h.id));
+
+// 見本の見出し・線の説明・図
+function fillStart() {
+  const { demo } = state, pc = PC.matches, box = $("day-chart");
+  state.demoP ??= addDemo();
+  $("q").placeholder = pc ? example : $("q").clientWidth >= 190 ? "住所・バス停・病院名" : $("q").clientWidth >= 130 ? "住所・バス停" : "住所など";
+  $("sample").hidden = state.demo === null;   // 計算が済むまでは、場所だけ空けておく
+  $("sample-open").hidden = !demo;
+  if (!demo) { app.style.removeProperty("--up"); return; }
+  const { q: { h, kind, o }, m, c, home } = demo;
+  $("sample-h").textContent = `見本：${c.home}から${c.name}へ`;
+  $("sample-body").innerHTML = `<p class="verdict ok">${icon(kind)}<span>${esc(word(kind, "open"))}</span><span class="cond">${c.day}曜・${c.dept}</span></p>` + [...goWords(o, m, c), ...backWords(o, m, c)].filter((x) => x.color).map(keyHtml).join("");
+  const opt = { ...(pc ? { width: 640, left: 0, right: 0 } : { width: innerWidth, left: 48, right: 22, phone: true }), span: span([o]), first: true, start: leaveWords(o, m, c), goal: place(c), label: esc(`見本。${chartLabel(o, m, c)}`) };
+  let ch = dayChart(m, o, { ...opt, height: 100 });
+  if (pc) {
+    app.style.setProperty("--up", `${ch.yHosp}px`);
+    const at = ({ lat, lon }) => [lat, lon], most = startHeight({ home: at(home), hosp: at(h), homes: samples().map(at), height: map.getContainer().clientHeight });
+    ch = dayChart(m, o, { ...opt, height: clamp(box.clientHeight - ch.yHosp - 78, 130, most) });
+  }
+  box.innerHTML = ch.svg;
+  state.chart = ch;
 }
 
-function restyle() {
-  state.base.hospitals.forEach((h, i) => {
-    const j = judge(h, i);
-    markers.get(h.id)?.setIcon(markerIcon(j.kind, h.id === state.sel, j.kind === "受付なし"));
-  });
-  document.querySelectorAll("#list details").forEach((d) => d.classList.toggle("sel", d.dataset.id === state.sel));
-  updateBack();
+// ---------- 家を決めた後の一覧 ----------
+function fillList() {
+  const { t } = state, n = roundOf(countKinds()), x = numbers(n, t, nearHome()), phone = !PC.matches, notice = !$("trial").hidden || !$("near-note").hidden || !$("late-note").hidden || $("when").textContent;
+  $("list-h").innerHTML = paint(x.head);
+  $("list-lead").innerHTML = (state.dept ? "" : `<b>${phrase("科によって受付の終わりが違います。診療科を選んでください。")}</b><br>`) + paint(phone ? x.phone : x.lead);
+  const quick = x.head.map((q) => q.text).join("");
+  if ($("quick").textContent !== quick) $("quick").textContent = quick;
+  // PC で知らせの帯があるときは、最初に出す行が窓に入るまで、2 院まで減らす（高さは style.css の、段の見出し 36px と 1 行）
+  const fits = (gs) => gs.reduce((h, g) => h + 36 + g.show * (t === null ? 50 : 48), 0) <= $("list-box").clientHeight;
+  let less = 0, first = groups(state.rows, { t, part: PART });
+  while (!phone && notice && less < 2 && !fits(first)) first = groups(state.rows, { t, part: PART, less: ++less });
+  const G = first.map((g) => ({ ...g, key: ROUND.includes(g.rows[0].kind) ? g.rows[0].kind : "往復できない" }));
+  // 段に入らない院（停留所なし・受付の情報なしなど）は、一覧の下の 1 行の数を押すと並ぶ
+  const rest = [...foot(state.rows, wordsOf({ kind: "" })), ...["位置の情報なし"].map((kind) => ({ kind, name: "", text: `${kind} ${countKinds()[kind]} 院` })).filter((q) => countKinds()[q.kind])];
+  for (const { kind, text, name } of rest) {
+    if (!name && state.more.has(kind)) G.push({ head: text, key: kind, rows: state.rows.filter((q) => q.kind === kind).sort((p, q) => p.dist - q.dist), show: Infinity });
+  }
+  state.listed = new Set();
+  $("list").innerHTML = G.map((g, k) => {
+    const rows = state.more.has(g.key) ? g.rows : g.rows.slice(0, noHomeStop() ? 0 : g.show), left = g.rows.length - rows.length;
+    for (const q of rows) state.listed.add(q.h.id);
+    return `<div class="grp"><h3>${esc(g.head)}</h3>${k || !ROUND.includes(g.rows[0].kind) ? "" : `<p>${paint(x.note)}</p>`}${left ? `<button type="button" class="link" data-more="${esc(g.key)}">${rows.length ? `ほかの ${left} 院` : "一覧を見る"}</button>` : ""}</div>` +
+      `<ul class="rows">${rows.map(rowHtml).join("")}</ul>`;
+  }).join("");
+  $("list-foot").innerHTML = rest.map(({ kind, name, text }) => {
+    const one = name && state.rows.find((q) => q.kind === kind);
+    return `<span>${icon(kind)}${one ? `<button type="button" data-id="${one.h.id}">${esc(name)}</button>${esc(text)}` : `<button type="button" class="num" data-more="${kind}">${esc(text).replace("時刻表データの", "$&<wbr>")}</button>`}</span>`;
+  }).join("");
+  listNote();
+  fillAxis(n);
+  fillMinis(phone ? { width: innerWidth, height: 26, phone } : { width: 680, height: t === null ? 23 : 21 });
+}
+const ROUND = VERDICTS5.slice(0, 2);
+function openMore(key) {
+  const before = state.listed;
+  state.more.add(key);
+  fillList();
+  redraw();
+  const added = [...document.querySelectorAll("#list [data-id]")].find((el) => !before.has(el.dataset.id));
+  added?.focus({ preventScroll: true });
+  added?.scrollIntoView({ block: "nearest" });
 }
 
-function badge(kind) {
-  const k = KIND[kind];
-  // 家を選ぶ前は「未設定：」と読み上げていた（データ欠けと読まれた、11/22 夜）
-  return `<span class="badge ${k.cls}" aria-hidden="true">${k.glyph}</span><span class="visually-hidden">${kind === "未設定" ? "家を選ぶと判定します" : kind}：</span>`;
+// 一覧の 1 行（家を決めた後の一覧と、病院を開いた画面の「ほかの院」で同じ）。図は後から fillMinis が入れる
+function rowHtml(q) {
+  const { h, kind, name, dist, o } = q, c = wordsOf(q), round = ROUND.includes(kind), [far, fast] = farWords(dist, state.t === null ? shortest(h) : null), past = pastNote(o, c);
+  const times = o?.row?.works ? `${state.t === null ? `遅くとも${place(c)}を ${fmt(o.row.main[0])} に出る` : `${fmt(o.row.main[1])} に着く`}・帰りは病院を ${fmt(o.row.last[0])} までに出る` : "";
+  const right = round ? `<span class="far">${far}${past ? `<span class="past">${past}</span>` : fast ? `<span class="fast">${fast}</span>` : ""}</span>`
+    : kind === "歩いて行ける" ? `<span class="far">${why({ wins: [] }, c)}</span>`
+    : kind === "未設定" ? `<span class="far">受付 ${o.wins.map((w) => w.map(fmt).join("〜")).join("・")}</span>`
+    : `<span class="why"><b>${esc(rowWord(kind, c, state.t))}</b><span>${phrase((kind === "位置の情報なし" ? stateWords(o, null, c)[0] : o ? why(o, c) : "") + past)}</span></span>`;
+  return `<li class="row${round ? "" : " bad"}"><button type="button" class="row-b" data-id="${h.id}" title="${esc(h.name)}">${icon(kind)}<span class="nf"><b class="nm">${foldName(name)}</b>${cautionTag(h)}${right}</span>` +
+    `<span class="visually-hidden">${round || kind === "歩いて行ける" ? esc(word(kind, "open")) : ""}　${times}</span><span class="mini"></span></button></li>`;
 }
-// 判定の言葉を行の頭に出すのは、続く文が判定を言わない印だけ（×・受付は終わり・停留所なし・情報なしは続く文が言う。行を長くしないため）
-const SHOW_VLABEL = new Set(["乗り換えなしで往復", "乗り換えれば往復", "滞在が短ければ", "片道だけ", "歩いて行ける"]);
-// × の行も凡例の語「行けない」で始める（11/28 回 6 の F4）。続く文が理由を言うので、行には語だけ。一部の層は今までどおり（PART_LABEL）
-const showVlabel = (kind) => SHOW_VLABEL.has(kind) || (kind === "行けない" && !PART);
-const rowLabel = (kind) => (kind === "行けない" && !PART ? "行けない" : vlabel(kind));
-// 一覧の行に見える文字で出す判定の言葉（11/23、住民役「判定の言葉が読み上げ専用で見えない。○ を『行ける』と読みそう」）
-function vlabel(kind) {
-  if (PART && PART_LABEL[kind]) return PART_LABEL[kind]();
-  // 11/28 回 6 の F4：凡例の語（行けない・滞在が短ければ）を先頭に足す。意味は変えない（一部の層の PART_LABEL は変えない）
-  if (kind === "行けない") return `行けない（${noHomeStop() ? "家の近くに停留所なし" : state.t !== null ? "この時刻からは便なし" : "受付に間に合う便なし"}）`;
-  return {
-    "乗り換えなしで往復": "乗り換えなしで往復", "乗り換えれば往復": "乗り換えれば往復",
-    "滞在が短ければ": "滞在が短ければ（1 時間なら往復）", "片道だけ": "片道だけ",
-    "歩いて行ける": "歩いて行ける", "停留所が遠い": "病院の近くに停留所なし", "受付なし": "受付時間の情報なし", "受付は終わり": "受付は終わり",
-    "位置の情報なし": "位置の情報なし",
-  }[kind] ?? "";
+const cautionTag = (h) => (state.info?.h?.[h.id]?.caution ? `<span class="caution-tag">閉院の可能性</span>` : "");
+// 今日の日付を見ているときだけの、もう過ぎた時刻の断り
+function pastNote(o, c) {
+  const { ymd: today, sec } = jstNow();
+  return o && state.date === today ? pastWords(o, c, sec) : "";
 }
-// 一部の層（11/24 の追記 7）の判定の言葉：×・△・―・家の側の停留所なしは「時刻表データにある便では」と添え、言い切らない
-const PART_LABEL = {
-  "行けない": () => (noHomeStop() ? "家の近くに時刻表データの停留所なし" : state.t !== null ? "この時刻からは見つからない" : "受付に間に合う便が見つからない"),
-  "片道だけ": () => "行きだけ見つかった",
-  "停留所が遠い": () => "病院の近くに時刻表データの停留所なし",
-};
-// 一覧の見出しの数に出す判定の名前
-function sumLabel(k) {
-  if (k === "受付なし") return `受付時間の情報なし${state.dept ? `（${state.dept}）` : ""}`;
-  if (PART && PART_LABEL[k]) return k === "行けない" ? (state.t !== null ? "この時刻からは見つからない" : "見つからない") : PART_LABEL[k]();
-  if (k === "停留所が遠い") return "病院の近くに停留所なし";
-  if (k === "行けない" && state.t !== null) return "この時刻からは行けない";
-  return k;
+// 病院の名を 2 行に折るときの切れ目（words.js の split2）
+function foldName(name) {
+  const two = split2(name);
+  return two ? `<span class="np">${esc(two[0])}</span>${name.startsWith(two.join("")) ? "" : " "}<span class="np">${esc(two[1])}</span>` : esc(name);
 }
+// 文を、句の切れ目でだけ折る
+const phrase = (text) => text.replace(/[、。]|(?=（)/g, "$&\n").split("\n").filter(Boolean).map((x) => `<span class="nw">${esc(x)}</span>`).join("");
 
-function markerIcon(kind, sel, dim) {
-  const k = KIND[kind];
-  return L.divIcon({
-    className: "",
-    html: `<div class="marker-wrap${sel ? " sel" : ""}${dim ? " dim" : ""}"><span class="badge ${k.cls}">${k.glyph}</span></div>`,
-    iconSize: [34, 34],
-  });
-}
-
-// 行きと帰りの時刻だけ太く・濃く（11/28 回 7 の R6、住民役「大事な 2 つの時刻が細い灰色の 1 行に詰まっている」）。
-// subline の文の中で TM() で囲んだ所を、esc の後に <b class="tm"> にする（文の字は変えない）
-const TM = (t) => `\u0001${t}\u0002`;
-const tmHtml = (x) => x.replace(/\u0001/g, '<b class="tm">').replace(/\u0002/g, "</b>");
-function subline(h, i, j, r) {
-  const a = state.base.assumptions;
-  switch (j.kind) {
-    case "位置の情報なし": return "医療情報ネットに病院の位置が無いため判定していません";
-    case "未設定": return windowsText(h);
-    case "受付なし": return `${state.day}曜日${state.dept ? "・" + state.dept : ""}の受付時間の情報なし`;   // 意味は一覧の上に 1 回書く（listNote、11/23）
-    case "歩いて行ける": return `家から約 ${Math.round(r.m / 10) * 10}m（歩いて約 ${minutes(r.m * a.detour / a.walk_m_per_min * 60)} 分）`;
-    case "停留所が遠い": {
-      // nearest_m は 500m 以内の停留所からしか出していない（無ければ null）ので、遠いときは緯度経度から測る
-      const [name, m] = nearestStop(h);
-      return `病院から ${a.hospital_stop_m}m 以内に${PART ? "時刻表データの" : ""}停留所なし（いちばん近いのは「${name}」で、直線で約 ${Math.round(m / 10) * 10}m）`;
+// 行の小さい図を、上の行から順に入れる。院の多い市で画面が固まらないよう、50ms ごとに操作へ譲る
+let filling = 0;
+async function fillMinis(size) {
+  const turn = ++filling, els = document.querySelectorAll("#list .mini");
+  if (state.comp && !state.tables) return;
+  for (const el of els) el.style.minBlockSize = `${size.height + 10}px`;
+  let until = performance.now() + 50;
+  for (const el of els) {
+    if (performance.now() > until) {
+      await (globalThis.scheduler?.yield ? scheduler.yield() : new Promise((r) => setTimeout(r)));
+      if (turn !== filling) return;
+      until = performance.now() + 50;
     }
-    case "受付は終わり": return `受付は ${j.windows.map(({ w }) => w[1]).sort().pop()} まで（${fmt(state.t)} には終わっている）`;
-    case "行けない": if (noHomeStop()) return `家の近く（${a.home_m}m 以内）に${PART ? "時刻表データの" : ""}バス停・電停が無い`;
-      if (PART) return state.t === null ? `受付（〜${j.best.w[1]}）に間に合うバスは、時刻表データにある便では見つからない`
-        : `${fmt(state.t)} に家を出て受付（〜${j.best.w[1]}）に間に合うバスは、時刻表データにある便では見つからない`;
-      return state.t === null ? `受付（〜${j.best.w[1]}）に間に合うバスがない`
-      : `${fmt(state.t)} に家を出ても、受付（〜${j.best.w[1]}）に間に合うバスがない`;
-    default: {
-      // 乗り換えなしで往復なら、時刻も乗り換えなしの便（go1・a1・d1）で出す。それ以外は乗り換えを含めた最もよい値
-      const w = j.best.w;
-      const one = j.kind === "乗り換えなしで往復";
-      const [a, d] = one ? [r.a1, r.d1] : [r.a, r.d];
-      // 乗り換えのあり・なしは行の頭の判定の言葉（vlabel）で分かるので、ここでは繰り返さない（11/23、行を短くする）
-      const how = "";
-      // 最も早い便でも受付の締めの近くにしか着けないとき（TIGHT_S、11/22 深夜）
-      const m = hm(w[1]) - a;
-      const tight = m < TIGHT_S ? `・${state.t === null ? "最も早い便でも" : ""}${marginText(a, w[1])}` : "";
-      const tail = tight + `・帰りは病院を ${TM(fmt(d))} までに出る`;
-      // 時刻を決めたときは「その時刻に出ると何時に着くか」、決めないときは「受付に間に合う、家を出る最も遅い時刻」。
-      // 病院にいられる時間は、着く時刻から数える（着く時刻が分かる、時刻を決めたときだけ。決めないときは病院を開くと道のりの下に出す）
-      if (state.t !== null) return `受付 ${w[0]}〜${w[1]}：${fmt(state.t)} に家を出ると、${how}${TM(fmt(a))} に着く` + tail + stayText(a, d, "・") + burdenText(h);
-      const go = one ? r.go1[w[1]] : r.go[w[1]];
-      // 受付の終わりに間に合う最も遅い便だと、帰りの最終までに 3 時間いられないことがある（終日の枠など、11/22）。
-      // 受付の終わりが「3 時間いられる着く時刻」より後の枠には、着く時刻の目安を添える（その便の着く時刻は表に無いので、
-      // 足りるかどうかは分からない。足りる組にも付くが、◎・乗 を「受付の終わりに着いても 3 時間いられる」と読ませないため）
-      const stayLong = state.base.assumptions.stay_long_s, stayBy = d - stayLong;
-      const note = (j.kind === "乗り換えなしで往復" || j.kind === "乗り換えれば往復") && stayBy < hm(w[1])
-        ? `（${stayLong / 3600} 時間いるなら、もっと早い便で病院に ${fmt(stayBy)} までに着く）` : "";   // 11/23、住民役「16:45 に出るのに 16:43 までに着く」と矛盾に読めた
-      // 今日の一日を見ているとき、その時刻が今より前なら書き添える（11/22 夜、見直し役が過ぎた時刻を今の助言と読んだ）
-      const now = jstNow();
-      const past = state.date === now.ymd && go !== null && go < now.sec ? "（今日はもう過ぎています）" : "";
-      // 停留所の近くを仮の家にしたときは、本当の家から歩く分を引いた時刻も書く（11/23、住民役「停留所から出る時刻で、歩く 53 分が入っていない」）
-      const real = state.nearFrom && go !== null ? `（本当の家からは ${fmt(go - state.nearFrom.walk * 60)} ごろ）` : "";
-      return `受付 ${w[0]}〜${w[1]}：${how}遅くとも家を ${TM(fmt(go))} に出る${real}${past}${note}` + tail + burdenText(h);
-    }
+    const { o, kind } = rowOf(el.closest("[data-id]").dataset.id);
+    el.innerHTML = miniChart(o, { ...size, span: state.ends, word: kind === "歩いて行ける" ? kind : "" });
   }
 }
+
+// 一覧の下：家の近くの停留所と、並び方と言葉の説明
+function listNote() {
+  const parts = [], { comp, rows } = state;
+  if (comp.stops.length) parts.push(`${esc(stopsText())}。`, `時刻は、「乗り換えなしで往復」の病院は乗り換えなしの便、ほかは乗り換え ${state.base.assumptions.max_rides - 1} 回までの便です（それより多く乗り換えないと往復できない病院だけ、乗り換えの多い便）。往復できるかの判定は、乗り換えの回数を限っていません。`);
+  if (burdenOn() && state.t === null) parts.push("「最短」は、どの曜日を選んでも水曜に、朝 8 時より後に家を出て午前の内科の受付に間に合う便での片道の時間（地区ごとの表示と同じ数え方）。水曜の午前に内科の受付が無い病院と、間に合う便が無い病院には出していません。");
+  if (rows.some((q) => q.kind === "受付なし")) parts.push(`「受付の情報なし」は、医療情報ネットにその曜日${state.dept ? "・科" : ""}の外来受付の報告が無い病院です（その科が無いのか、報告が無いだけかは分かりません）。`);
+  const was = $("list-note").querySelector("details")?.open;   // 描き直しても、開いていたら開いたまま
+  $("list-note").innerHTML = `<details${was ? " open" : ""}><summary>並び方と言葉の説明</summary><p>${parts.join("<br>")}</p></details>`;
+  $("list-note").hidden = !parts.length;
+}
+
+// つまみの段（一覧の画面）：時刻の目盛りと、その時刻に出て往復できる院の数。y＝段の上の端から家の線まで
+const AXIS_Y = 36;
+const axisX = () => (PC.matches ? timeX({ width: 728, left: 24, right: 64, span: state.ends }) : timeX({ width: innerWidth, left: 48, right: 22, span: state.ends }));
+function fillAxis(n, t = state.t) {
+  if (!state.rounds) { $("axis").innerHTML = ""; return; }
+  const phone = !PC.matches, X = axisX(), y = phone ? AXIS_Y : 0, from = place(nearHome()), green = { color: "#0B7A4B" };
+  const top = HOURS.find((q) => t !== null && q === Math.floor(t / 3600)), odd = (top ?? 0) % 2;
+  let s = hourLabels(X, y + (phone ? 28 : 34), phone ? 14 : 15, 2);
+  HOURS.forEach((q, k) => {
+    if (phone && q % 2 !== odd) return;
+    const v = state.rounds[k];
+    s += words(X(q * 3600), y + (phone ? 50 : 60), v, q === top ? 20 : 16, { anchor: "middle", ...(v ? green : { color: "#4A5666", weight: 400 }) });
+  });
+  if (!phone) {
+    for (let q = X.t0; q <= X.t1; q++) s = `<path d="M${X(q * 3600)} -16V0" stroke="#D5DBE3"/>${s}`;
+    s += words(X.b, 60, "その時刻に出て往復できる院の数", 14, { ...green, anchor: "end" });
+    if (t !== null) s += `<path d="M${X(t)} -16V0" stroke="#121C2B" stroke-width="2"/>` + words(X.a - 8, -14, `<tspan font-size="34">${fmt(t)}</tspan><tspan dx="7">に${from}を出る</tspan>`, 16, { anchor: "end", halo: 6 });
+  } else {
+    // 数の説明は、いちばん右の数の右に 2 行で入らなければ、下の行へ
+    const right = innerWidth - 12;
+    s += right - 8 * 14 > X((16 - odd) * 3600) + 12 ? ["その時刻に出て", "往復できる院の数"].map((q, k) => words(right, y + 46 + k * 17, q, 14, { ...green, anchor: "end" })).join("") : words(X(8 * 3600) - 9, y + 70, "その時刻に出て往復できる院の数", 14, green);
+    s += t === null ? words(X.a, y - 11, "家を出る時刻を決める", 15, { halo: 5 })
+      : words(clamp(X(t) - 34, X.a, X.b - (state.nearFrom ? 236 : 170)), y - 16, `<tspan font-size="26">${fmt(t)}</tspan><tspan dx="7">に${from}を出る</tspan>`, 15, { halo: 5 });
+  }
+  $("axis").innerHTML = `<svg width="${phone ? innerWidth : 728}" height="${phone ? 110 : 100}" role="img" aria-label="${HOURS.map((q, k) => `${q}:00 に${from}を出ると ${state.rounds[k]} 院`).join("、")}">${s}</svg>`;
+  $("list").style.setProperty("--hours", X.t1 - X.t0);
+  if (t !== null) $("list").style.setProperty("--at", (X(t) - X.a) / (X.b - X.a));
+}
+
+// ---------- 家を出る時刻のつまみ ----------
+// 値は分。軸の左の端より前（--lm 分）は全部「決めない」。動かしている間は図と数だけ、離したら全部を描き直す
+function fillLeave() {
+  const el = $("leave"), [from, to] = state.ends, lm = PC.matches ? 35 : 5 * Math.ceil(18 * 192 / (innerWidth - 70));
+  el.hidden = !state.tables || noHomeStop() || (screenNow() === "open" && !state.chart);
+  el.min = from * 60 - lm;
+  el.max = to * 60;
+  el.value = state.t === null ? el.min : state.t / 60;
+  el.style.setProperty("--lm", lm);
+  el.style.setProperty("--span", (to - from) * 60);
+  el.setAttribute("aria-valuetext", timeText(state.t, roundOf(countKinds()), nearHome()));
+}
+const leaveAt = () => { const v = Number($("leave").value); return v < state.ends[0] * 60 ? null : v * 60; };
+$("leave").addEventListener("input", () => {
+  const t = leaveAt(), { base, comp, tables, day, dept } = state;
+  const n = t === null ? base.hospitals.filter((h, i) => ROUND.includes(judge(h, i, null).kind)).length : roundOf(kindsByTime(base, comp, tables, day, dept, [t])[0]);
+  document.body.toggleAttribute("data-t", t !== null);
+  $("time").value = t === null ? "" : hhmm(t);
+  $("leave").setAttribute("aria-valuetext", timeText(t, n, nearHome()));
+  if (screenNow() === "open") { drawChart(rowAtTime(rowOf(state.sel), t), state.model?.m); redraw(); return; }
+  $("list-h").innerHTML = paint(numbers(n, t, nearHome()).head);
+  fillAxis(n, t);
+});
+$("leave").addEventListener("change", () => setTime(leaveAt()));
+// 「決めない」は軸の始まりより 1 目盛りより広く左にあるので、矢印キーでは 1 回で軸の始まりへ移す
+$("leave").addEventListener("keydown", (e) => {
+  if (state.t !== null || !["ArrowRight", "ArrowUp"].includes(e.key)) return;
+  e.preventDefault();
+  setTime(state.ends[0] * 3600);
+});
+function setTime(t) {
+  state.t = t;
+  $("time").value = t === null ? "" : hhmm(t);
+  whenChanged();
+}
+
+// ---------- 病院を開いた画面 ----------
+// 「1本前」「1本後」で替えた便（state.step の go・back）を差し替えた答え。f＝替えた行きが、どの受付に間に合うか
+function stepped(o) {
+  const { go, back } = state.step ?? {}, f = go && tripFit(o, go);
+  return { f, now: { ...o, win: f?.win ?? o.win, row: { ...o.row, main: go ?? o.row.main, last: back ?? o.row.last } } };
+}
+const later = ({ row, win, stay }) => row.back.filter(([l]) => l >= Math.max(row.main[1], win[0]) + stay);   // いたあとに乗れる帰り
+// 替わる先の [1本前, 1本後]（無ければ undefined）。行きは決めた時刻より前へ、帰りはいたあとの便より前へは替えない
+function stepsOf(way, now) {
+  const trips = way === "go" ? now.row.go.filter(([l]) => state.t === null || l >= state.t) : later(now), k = trips.indexOf(way === "go" ? now.row.main : now.row.last);
+  return [trips[k - 1], trips[k + 1]];
+}
+function takeStep(way, k) {
+  const { o } = rowOf(state.sel), own = way === "go" ? o.row.main : o.row.last, trip = stepsOf(way, stepped(o).now)[k];
+  state.step = { ...state.step, [way]: trip === own ? undefined : trip };
+  const { f, now } = stepped(o);
+  if (state.step.back && !(f?.returns !== 0 && later(now).includes(state.step.back))) state.step.back = undefined;
+  show();
+  if (!state.moved) fitMap();
+  document.querySelector(`[data-step="${way},${k}"]`)?.focus({ preventScroll: true });
+}
+
+// 途中の停留所の高さと道のり（day_model.js）。開いた 1 院だけ。前に速く済んだ市ではその場で、初めてか重い市では、直線の図を先に出してから計算する
+const modelKey = () => [state.sel, state.home.lat, state.home.lon, state.day, state.dept, state.t, state.step?.go?.[0], state.step?.back?.[0]].join();
+let modelMs = Infinity;
+function setModel(o) {
+  const start = performance.now();
+  state.model = { key: modelKey(), id: state.sel, ...modelOf(rowOf(state.sel).h, stepped(o).now, state.comp, state.step) };
+  modelMs = performance.now() - start;
+}
+// 1 院の図の中身 m と、地図の経路 ways
+function modelOf(h, now, comp, step = null) {
+  const { base, tt, shapes } = state, S = tt.stops, at = (i) => [S[i][1], S[i][2]];
+  const cut = (l) => (shapes ? cutLeg(shapes, S, l[0], l[1], l[4], "tt") : null);
+  const m = dayModel(tt, base, h, comp.stops, { ...now, win: now.win ?? [0, 0], shapeLen: (l) => cut(l)?.len ?? null });
+  // 経路：乗る区間だけ。経路の形があればその形、使えない区間は直線、形のデータを入れていない市は停留所の順に結ぶ
+  const rides = ({ legs }) => legs.filter((l) => l.length === 5).map((l) => ({ from: S[l[0]][0], to: S[l[1]][0], pts: KUMA ? rideStops(tt, l).map(at) : [at(l[0]), ...(cut(l)?.pts ?? []), at(l[1])] }));
+  const ways = [];
+  if (m.last && (m.returns || (m.fits && !step))) ways.push({ dir: m.returns ? "back" : "miss", rides: rides(m.last) });
+  if (m.main) ways.push({ dir: m.returns || m.fits ? "go" : "miss", rides: rides(m.main) });
+  return { m, ways };
+}
+async function addModel(o) {
+  const key = modelKey();
+  await painted();
+  if (!KUMA) state.shapes ??= await loadShapes();
+  if (screenNow() !== "open" || key !== modelKey() || state.model?.key === key) return;
+  setModel(o);
+  show();
+  if (!state.moved) fitMap();
+}
+
+function fillOpen() {
+  const q = rowOf(state.sel), { h, o, kind } = q, trips = state.tables && (o.row?.main || o.row?.last);
+  if (trips && state.model?.key !== modelKey()) { if (modelMs < 100) setModel(o); else addModel(o); }
+  const m = trips && state.model?.key === modelKey() ? state.model.m : null, { f, now } = trips ? stepped(o) : {}, c = wordsOf(q, f && { f, trip: now.row.main });
+  $("open-h").innerHTML = foldName(q.name);
+  $("open-h").title = h.name;
+  $("open-h").className = "";
+  $("open-h").classList.toggle("long", $("open-h").offsetHeight > 60);   // 1 行に入らない名前
+  $("open-v").className = `verdict${["滞在が短ければ", ...ROUND].includes(kind) ? " ok" : ""}`;
+  $("open-v").innerHTML = `${icon(kind)}<span>${esc(word(kind, "open")).replace(/できる$/, '<span class="long-w">できる</span>')}</span>`;
+
+  // 行きと帰り。片道だけの院は、間に合わない最後の便を帰りの欄に出す
+  const step = trips && ["滞在が短ければ", "片道だけ", ...ROUND].includes(kind), back = o ? backWords(o, m, c) : [], past = pastNote(o, c);
+  $("rides").innerHTML = (m?.main ? rideHtml("go", m.main, `${fmt(m.main.arrive)} 病院に着く`, [...(past ? [{ text: past }] : []), ...deptWords(m, c), ...goWords(o, m, c), ...soonerWords(c)], step && stepsOf("go", now), m.fits) : "") +
+    (m?.returns ? rideHtml("back", m.last, `${fmt(m.last.arrive)} ${place(c)}に着く`, [...realHome(m.last.arrive, c), ...back], stepsOf("back", now), true)
+      : m?.last && kind === "片道だけ" && !f ? rideHtml("back", m.last, "病院を出る最後の便", [], false, false) : "");
+  const notes = o ? stateWords(o, m, c).filter((x) => !back.some((y) => y.text === x)) : [];
+  if (!state.comp) notes.push("家が決まると、この病院へ行き帰りするバスを調べます。");
+  $("open-note").innerHTML = cautionTag(h) + (PART && state.comp ? `<p>${esc(CITY_NAME)}は時刻表データが一部だけです。<br class="pc">ここで「無い」「見つからない」と出る便も、データに無いバスで行けることがあります。</p>` : "") + notes.map((x) => `<p>${esc(x)}</p>`).join("") + (state.comp ? "" : `<button type="button" class="btn main" data-tofind>家の場所を探す</button>`);
+  drawChart(q, m, f && { f, trip: now.row.main });
+  fillOthers();
+}
+const KEYS = { go: ["#1660C4", 3.4], back: ["#C2410C", 1.6], miss: ["#7A879B", 3.4] };   // 説明の頭に置く、図の線の見本
+const keyHtml = ({ color, text }) => (color ? `<p class="key"><svg viewBox="1 -4 16 20" aria-hidden="true"><path d="M2 10L15 2" stroke="${KEYS[color][0]}" stroke-width="${KEYS[color][1]}" stroke-linecap="round"/></svg><span>${phrase(text)}</span></p>` : `<p class="key sub"><span>${phrase(text)}</span></p>`);
+// 乗り方の欄。steps＝1本前・1本後の替わる先（釦を出さないときは偽）、on＝間に合う便か（使えない便の時刻には色を付けない）
+function rideHtml(way, line, head, notes, steps, on) {
+  const name = way === "go" ? "行き" : "帰り";
+  return `<section class="ride ${on ? way : ""}"><div class="ride-h"><h3${head.length > 12 ? ' class="long"' : ""}>${name}<span>${head}</span></h3>` +
+    (steps ? `<div class="steps">${["1本前", "1本後"].map((x, k) => `<button type="button" data-step="${way},${k}" aria-label="${stepLabel(name, x)}"${steps[k] ? "" : " disabled"}>${x}</button>`).join("")}</div>` : "") +
+    `</div><ul class="legs">${[...rideRows(state.tt, line), offRow(state.tt, line)].map((r) => `<li${r.ride ? ` class="on"` : ""}><time>${r.time}</time><span>${r.ride ? `<b>${esc(r.stop)}</b>` : `<span>${esc(r.stop)}</span>`}<span>${esc(r.text)}</span></span></li>`).join("")}</ul>${notes.map(keyHtml).join("")}</section>`;
+}
+
+// 1 日の図。m が無ければ段の無い直線で描く。歩いて行ける院と、家の近くに停留所が無い家では出さない
+function drawChart(q, m, step) {
+  const box = $("day-chart"), pc = PC.matches, c = wordsOf(q, step), o = q.o;
+  if (!o || noHomeStop() || ["歩いて行ける", "位置の情報なし"].includes(q.kind)) { box.innerHTML = ""; state.chart = null; return; }
+  const now = step || (state.step?.back && o === rowOf(state.sel).o) ? stepped(o).now : o, w = brief(now);
+  const opt = { ...(pc ? { width: 728, left: 24, right: 64 } : { width: innerWidth, left: 48, right: 22, phone: true }), span: state.ends, start: leaveWords(o, w, c), goal: place(c), label: esc(chartLabel(o, w, c)) };
+  const at = (height) => dayChart(m, now, { ...opt, height });
+  let ch = at(pc ? 200 : 110);
+  if (pc) {
+    // 図の高さは、右の欄の残りに合わせて 130〜200px。家の線から下は 80px
+    app.style.setProperty("--up", `${ch.yHosp - 34}px`);
+    // 上の段が高くて、下の段に 80px 残らないときは、固定をやめてページ全体を動かす
+    document.body.classList.remove("flow");
+    document.body.classList.toggle("flow", box.getBoundingClientRect().bottom > innerHeight - 79);
+    const height = clamp(box.clientHeight - ch.yHosp - 80, 130, 200);
+    if (height < 200) ch = at(height);
+  }
+  box.innerHTML = ch.svg;
+  state.chart = ch;
+}
+
+// 「ほかの院」：乗り換えの少ない順、近い順。スマホは 6 院までで、残りは一覧へ戻って見る
+function fillOthers() {
+  const { rows, t, comp } = state, phone = !PC.matches, x = numbers(roundOf(countKinds()), t, nearHome());
+  const rest = rows.filter((q) => q.h.id !== state.sel).sort((p, q) => ORDER.indexOf(p.kind) - ORDER.indexOf(q.kind) || p.dist - q.dist || p.name.localeCompare(q.name, "ja"));
+  $("list-h").innerHTML = `ほかの ${rest.length} 院${comp ? `<small>乗り換えの少ない順${rest.length < 100 ? "<span>、近い順</span>" : ""}</small>` : ""}`;
+  $("list-lead").innerHTML = !comp ? "" : phone ? `乗り換えの少ない順、近い順。<br>${paint(x.phone).replace(/^近い順。/, "")}` : t === null ? `${paint(x.lead)}${x.note.length ? "。薄い帯は別の受付" : ""}` : paint(x.note.length ? x.note : x.lead);
+  $("list").innerHTML = `<ul class="rows">${rest.slice(0, phone ? 6 : Infinity).map(rowHtml).join("")}</ul>`;
+  $("back-big").textContent = `${rows.length} 院の一覧に戻る`;
+  $("list").style.setProperty("--hours", state.ends[1] - state.ends[0]);
+  fillMinis(phone ? { width: innerWidth, height: 26, phone } : { width: 680, height: 29 });
+}
+
 // ---------- 片道 最短（地区ごとの表示と同じ数え方、11/22 夜） ----------
-// ◎・乗 だけでは道のりの長さが分からず、地区ごとの表示（area.json）の「30 分以内に着ける病院の数」とも食い違って見えたので、
+// 判定だけでは道のりの長さが分からず、地区ごとの表示（area.json）の「30 分以内に着ける病院の数」とも食い違って見えたので、
 // 内科のときは同じ式（site/burden.js、scripts/area_tables.py）で家の位置の片道の最短所要を一覧に添える。表は初めて要るときに読む
 function updateBurden() {
   if (KUMA || !state.comp || state.dept !== "内科") return;   // 片道 最短の表（burden.json）は高知市だけ
   if (!state.burden) {
-    state.burdenP ??= fetch("data/burden.json").then((r) => r.json()).then((j) => { state.burden = prepBurden(j); render(); })
+    state.burdenP ??= fetch("data/burden.json").then((r) => r.json()).then((j) => { state.burden = prepBurden(j); show(); })
       .catch((err) => console.warn("片道 最短の表", err));
     return;
   }
@@ -1321,313 +1839,8 @@ function updateBurden() {
   state.btKey = key;
 }
 const burdenOn = () => !!state.comp && state.dept === "内科" && !!state.burden && state.btKey === `${state.home.lat},${state.home.lon}`;
-// 一覧の上の説明（11/23）：片道 最短の数え方と、仮の家のとき。行ごとには書かない
-// 一覧の見出しのすぐ下の「家：…（家を変える ↑）」（11/28 回 7 の R5）。家を決めると一覧の見出しが画面の上に来るので、家がどこかをここで見せる。
-// 名前が無いとき（地図で押した・リンクで開いた）は、いちばん近い停留所を添える
-function homeLine() {
-  const el = $("home-line");
-  if (!state.comp) { el.hidden = true; return; }
-  const hs = state.comp.stops;
-  const near = hs.length ? state.base.stops[hs.reduce((x, y) => (y[2] < x[2] ? y : x))[1]][0] : null;
-  const name = state.nearFrom ? `「${state.nearFrom.name}」の近く（仮の家）` : state.homeName || "選んだ場所";
-  el.innerHTML = `家：<b>${esc(name)}</b>${!state.homeName && !state.nearFrom && near ? `（いちばん近い停留所「${esc(near)}」）` : ""}` +
-    `<button type="button" class="link-btn" data-tofind>家を変える ↑</button>`;
-  el.hidden = false;
-}
-// 11/28 回 7（R4、見直し役・住民役「一覧の頭の説明が長く 1 行目が遠い」）：仮の家の注意だけ出したままにし、数え方・並び・言葉の説明は畳む
-function listNote() {
-  const el = $("list-note");
-  const parts = [], keep = [];
-  if (burdenOn() && state.t === null) parts.push("「片道 最短」は、どの曜日を選んでも水曜に、朝 8 時より後に家を出て午前の内科の受付に間に合う便での片道の時間（地区ごとの表示と同じ数え方）。水曜の午前に内科の受付が無い病院には出していません。");
-  if (state.comp) parts.push("並びは判定の順（◎・乗換・○・△・× …）で、同じ判定の中は家から近い順です。");   // 住民役「並び順の説明が無い」（11/23）
-  // 見直し役「内科が無いのかデータ欠けか分からない」（11/23）
-  if (state.comp && state.base.hospitals.some((h, i) => judge(h, i).kind === "受付なし")) parts.push(`「受付時間の情報なし」は、医療情報ネットにその曜日${state.dept ? "・科" : ""}の外来受付の報告が無い病院です（その科が無いのか、報告が無いだけかは分かりません）。`);
-  if (state.nearFrom) keep.push(`家は「${esc(state.nearFrom.name)}」の近くに仮に置いています。「本当の家からは」の時刻は、本当の家からここまで歩く約 ${state.nearFrom.walk} 分を引いたものです。`);
-  const was = el.querySelector("details")?.open;   // 描き直しても、開いていたら開いたまま
-  el.innerHTML = keep.map((x) => `<p>${x}</p>`).join("") +
-    (parts.length ? `<details class="more-opts"${was ? " open" : ""}><summary>並び方と言葉の説明</summary><p>${parts.join("<br>")}</p></details>` : "");
-  el.hidden = parts.length + keep.length === 0;
-}
-function burdenText(h) {
-  // 時刻を決めた行（「15:00 に家を出ると…」）には朝の片道の最短を並べない（読み違えるので、一日で見るときだけ。11/22 夜）
-  if (!burdenOn() || state.t !== null) return "";
-  // 出さない病院にも理由を書く（11/22 深夜、見直し役「一部だけ片道 最短が出ない理由が分からない」）。地区ごとの表示と同じく水曜の午前の内科の受付で数える
-  // 説明は一覧の上に 1 回だけ書く（listNote。11/23、一覧の 1 行が長いと見直し役 3 本）。出さない病院の理由もそこに書く
-  if (!state.bt.has(h.id)) return "";
-  const [, E] = state.burden.hospitals.find(([id]) => id === h.id);
-  if (E === null) return "";
-  const v = state.bt.get(h.id);
-  if (v === 0) return "";
-  // 分は切り上げ（「30 分以内」の数と食い違わないように。四捨五入だと 30 分 10 秒が「約 30 分」で 30 分以内に数えない）
-  return v === null ? "・片道 最短 なし（8 時より後に出て午前の受付に間に合う便が無い）" : `・片道 最短 約 ${Math.ceil(v / 60)} 分`;
-}
-
-// 病院に着いてから、帰りの最終便に乗るために病院を出る時刻まで
-const stayText = (arrive, leave, pre) => (arrive !== null && leave !== null && leave > arrive ? `${pre}着いてから帰りの最終便まで ${hours(leave - arrive)}` : "");
-const noHomeStop = () => !!state.comp && state.comp.stops.length === 0;
-// いちばん近い停留所（名前と直線の m）。時刻表の全部の標柱（tt.json、県内 2,253）の緯度経度から測る
-function nearestStopTo(lat, lon) {
-  let best = null;
-  for (const [name, slat, slon] of state.tt.stops) {
-    const m = distM(lat, lon, slat, slon);
-    if (best === null || m < best[1]) best = [name, m, slat, slon];
-  }
-  return best;
-}
-const nearestStop = (h) => nearestStopTo(h.lat, h.lon);
-const hours = (s) => `${Math.floor(s / 3600)} 時間${Math.floor((s % 3600) / 60) ? ` ${Math.floor((s % 3600) / 60)} 分` : ""}`;
-const windowsText = (h) => {
-  const ws = windowsFor(h, state.day, state.dept);
-  return ws.length ? `受付 ${ws.map((w) => `${w[0]}〜${w[1]}`).join("・")}` : "";
-};
-
-// ---------- 病院を開く ----------
-function openHospital(id, fromMap) {
-  const d = document.querySelector(`#list details[data-id="${id}"]`);
-  if (!d) return;
-  if (!d.open) d.open = true; else { selectHospital(id); fillBody(id); }
-  // 11/21 まで block: "nearest" で、スマホでは説明が画面の下に隠れていた。病院の名前を画面の上に出す
-  if (fromMap) d.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-}
-
-// 「地図で見る」（11/21）：開いた病院の道のりの線（無ければ病院と家）が入るように地図を寄せ、スマホでは地図までスクロールする。
-// スマホでは地図の左下に「説明に戻る」を出す（地図と説明が 1 万 px ほど離れることがあるので）
-// 線は経路の形を読んでから描く（drawRoute は非同期、11/22）ので、描き終わるのを待ってから寄せる
-async function showOnMap(id) {
-  const h = state.base.hospitals.find((x) => x.id === id);
-  if (state.sel !== id) { selectHospital(id); await fillBody(id); }
-  if (state.routeP) await state.routeP.catch(() => {});
-  if (state.sel !== id) return;
-  const pts = noPos(h) ? [] : [[h.lat, h.lon]];
-  if (state.home) pts.push([state.home.lat, state.home.lon]);
-  if (!pts.length) return;
-  layers.route.eachLayer((l) => { if (l.getLatLngs) pts.push(...l.getLatLngs()); });
-  map.fitBounds(L.latLngBounds(pts), { padding: [30, 30], maxZoom: 15 });
-  showMapOnPhone();
-}
-const backCtl = L.control({ position: "bottomleft" });
-backCtl.onAdd = () => {
-  const b = L.DomUtil.create("button", "back-to-detail");
-  b.type = "button";
-  b.hidden = true;
-  L.DomEvent.disableClickPropagation(b);
-  b.addEventListener("click", () => {
-    const d = document.querySelector(`#list details[data-id="${state.sel}"]`);
-    d?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-  });
-  return b;
-};
-backCtl.addTo(map);
-function updateBack() {
-  const b = backCtl.getContainer();
-  const h = state.sel && state.base.hospitals.find((x) => x.id === state.sel);
-  b.hidden = !h || state.view === "area";   // 地区ごとの表示では出さない（11/23、切り替えた後も地図に残っていた）
-  b.textContent = "↓ 病院の説明に戻る";
-  if (h) b.setAttribute("aria-label", `${h.name}の説明に戻る`);
-}
-
-// 開いた病院を選ぶ（地図の線は最後に開いた 1 件だけ）。前に開いたものは閉じない（modern-web-guidance の accordion：排他にしない）
-function selectHospital(id) {
-  state.sel = id;
-  restyle();
-}
-
-async function loadDetail(id) {
-  if (!state.detail.has(id)) state.detail.set(id, fetch(`data/h/${id}.json`).then((r) => r.json()));
-  return state.detail.get(id);
-}
-
-async function fillBody(id) {
-  const { base } = state;
-  const i = base.hospitals.findIndex((h) => h.id === id);
-  const h = base.hospitals[i];
-  const el = document.querySelector(`[data-body="${id}"]`);
-  const j = judge(h, i);
-  const r = rOf(i);
-  const addr = `<p class="small">${esc(h.address)}${h.url ? `　<a href="${esc(h.url)}" target="_blank" rel="noopener">病院の案内ページ</a>` : ""}</p>` +
-    (PART && r ? `<p class="small caution">${esc(state.base.city_name)}は時刻表データが一部だけです。ここで「無い」「見つからない」と出る便も、データに無いバスで行けることがあります。</p>` : "");
-  // 病院の情報（公表）と Google マップは、道のりの後に置く（11/22 深夜、住民役「乗る停留所と時刻が救急車の件数や料金の下にある」）
-  const pub = publicInfoHtml(h) + gmapsHtml(h);
-  // 家が無いとき（地図で病院の印を押したときなど）は、先頭で家を先に決めるよう促し、探す欄へ戻るボタンを出す（11/28 回 6 の F8）
-  const needHome = !state.comp ? `<p class="need-home"><b>先に家の場所を決めてください。</b>家が決まると、この病院へ行き帰りするバスを調べます。` +
-    ` <button type="button" class="link-btn" data-tofind>家の場所を探す欄へ ↑</button></p>` : "";
-  if (!r || noHomeStop() || ["受付なし", "歩いて行ける", "停留所が遠い", "受付は終わり", "位置の情報なし"].includes(j.kind)) {
-    el.innerHTML = needHome + addr + (j.kind === "位置の情報なし" ? `<p>医療情報ネットに病院の位置が無いため、バスで行き来できるかを判定していません。</p>` : "") + pub + (j.windows.length ? `<p>受付：${j.windows.map(({ w }) => `${w[0]}〜${w[1]}`).join("・")}</p>` : "") +
-      (!r && j.kind !== "位置の情報なし" ? `<p>家の場所を選ぶと、行きと帰りのバスを調べます。</p>` : "") +
-      (r && noHomeStop() && j.kind === "行けない" ? (PART ? `<p>家の近く（${base.assumptions.home_m}m 以内）に時刻表データのバス停・電停が無いので、この地図では行き来を調べられません。家の場所が違うときは、地図を押して直してください。</p>`
-        : `<p>家の近く（${base.assumptions.home_m}m 以内）にバス停・電停が無いので、バスでは行き来できません。家の場所が違うときは、地図を押して直してください。</p>`) : "");
-    if (state.sel === id) layers.route.clearLayers();
-    return;
-  }
-  el.innerHTML = addr + (KUMA ? "<p>道のりを計算しています…</p>" : "<p>道のりを読み込んでいます…</p>");
-  // 熊本市（試し）は道のりの表（data/h）が無く、時刻表から出す（数百 ms かかるので、先に「計算しています…」を描かせる）
-  const det = KUMA ? null : await loadDetail(id);
-  if (KUMA) await new Promise((res) => setTimeout(res, 30));
-  if (!el.isConnected) return;
-  const a = base.assumptions;
-  const hs = state.comp.stops;
-  const T = state.tt;
-  const best = j.best;
-  const one = best && best.v === "乗り換えなしで往復";   // 乗り換えなしで往復なら、例も乗り換えなしの便
-  const ok = best && best.v !== "行けない";
-  let goDraw = null, backDraw = null;
-  let html = answerHtml(h, j, r) + addr, goHtml = "", arr = null;
-  if (state.t !== null) {
-    // 家を出る時刻を決めたとき：その時刻に出て最も早く着く便と、乗り換えなしで最も早く着く便。家を出る時刻は、その便に間に合う最も遅い時刻
-    // 見出しは「15:00 より後の最初の便」（11/28 回 6 の F3。「15:00 に家を出ると」の下に「家を 16:00 に出る」が並び、矛盾して読めた）
-    goHtml += `<h3>行き（${fmt(state.t)} より後の最初の便）</h3>`;
-    if (r.a === null) goHtml += `<p>その日のうちに病院に着くバスがありません。</p>`;
-    else {
-      const o = latestLeave(T, h, hs, state.t, r.a, T.slack);
-      const o1 = r.a1 === null ? null : latestLeave(T, h, hs, state.t, r.a1, NO_TRANSFER);
-      const same = o && o1 && o.rides === 1 && o.leave === o1.leave && o.arrive === o1.arrive;
-      const opts = (one ? [o1, same ? null : o] : [o, same ? null : o1]).filter(Boolean);
-      // 線を描くときも便の番号は tt.json の並び（src: "tt"）。11/22 深夜まで src を渡さず、base の並びで経路の形を引いて
-      // 直線に戻る区間があった（見比べの見直し役が「同じ路線が行きだけ山を直線で横切る」と挙げた）
-      goDraw = opts[0] ? { ...opts[0], src: "tt" } : null;
-      arr = opts[0] ? opts[0].arrive : null;
-      for (const x of opts) goHtml += optionHtml("go", { t: x.leave, rides: x.rides, stop: x.stop, walk: x.walk, legs: x.legs, arrive: x.arrive, src: "tt" }, h, x === opts[0], true);
-      if (ok && opts.length) {
-        const wait = hm(best.w[0]) - (one ? r.a1 : r.a);
-        if (wait > 0) goHtml += `<p class="small">受付の始まり（${best.w[0]}）まで、病院で約 ${wait >= 3600 ? hours(wait) : `${minutes(wait)} 分`}待ちます。</p>`;
-      }
-    }
-    if (ok) {
-      const g = (one ? r.go1 : r.go)[best.w[1]];
-      if (g !== null && g >= state.t) goHtml += `<p class="small">受付 〜${best.w[1]} に${one ? "乗り換えなしで" : ""}間に合うには、遅くとも家を ${fmt(g)} に出ます。</p>`;
-    }
-  }
-  html += `<h3>受付の枠（${state.date ? mdw(state.date) : `${state.day}曜日`}${state.dept ? "・" + esc(state.dept) : ""}）</h3><ul class="wins">` +
-    j.windows.map(({ w, v }) => `<li>${badge(v)}<span>${w[0]}〜${w[1]}　${v}` +
-      (state.dept ? "" : `<span class="small">　（${esc(w[2].slice(0, 4).join("・"))}${w[2].length > 4 ? ` ほか ${w[2].length - 4} 科` : ""}）</span>`) +
-      `</span></li>`).join("") + "</ul>";
-  html += goHtml;
-
-  // 通院の例（11/22 深夜、site/now.js の exampleVisit）：行きは受付の始まりまでに着く便、帰りは判定と同じ時間（◎・乗 3 時間、○ 1 時間）
-  // 病院にいたあとに家に最も早く着く便。今までの「受付の締めに間に合う最も遅い便」と「帰りの最終」は、下に畳んで残す
-  // 行きは、受付の終わりまでに着ける最も少ない乗る回数までの便に限る（11/23、表 data/h の go の最少。now.js の exampleVisit）
-  const goOptsEnd = !KUMA && state.t === null && ok ? bestByRides(det.go[best.w[1]] || {}, hs, a.max_rides, true) : [];
-  // 熊本市（試し）は表が無いので、同じ最少の乗る回数を時刻表から出す（now.js の fewestRides。高知市の表と家 150 の全組で
-  // 食い違い 0 を確かめてから使う、tests/js_kmin_check.mjs）
-  const kMin = !KUMA ? (goOptsEnd.length ? goOptsEnd[0].rides : null)
-    : state.t === null && ok ? fewestRides(T, h, hs, hm(best.w[1]), T.slack, a.max_rides) : null;
-  const ex = ok ? exampleVisit(T, a, h, hs, best.v, best.w, one ? r.a1 : r.a, state.t, one, kMin) : null;
-  // 高知市で、受付の締めに間に合う最も遅い便・帰りの最終便（乗る回数ごとの案）があるときは、地図にはそれを描き、通院の例は描かない
-  // （11/28 回 7 の R3、見直し役「地図の線の時刻（例の 7:40）がカードの答え（11:18）と食い違って見える」）。熊本市・全国の束は今までどおり例を描く
-  const latestGo = !KUMA && state.t === null && ok ? (one ? goOptsEnd.find((o) => o.rides === 1) : goOptsEnd[goOptsEnd.length - 1]) || null : null;
-  const backOpts = KUMA ? [] : bestByRides(det.back || {}, hs, a.max_rides, false);
-  const lastBack = (one ? backOpts.find((o) => o.rides === 1) : backOpts[backOpts.length - 1]) || null;
-  const stayH = best ? (best.v === "滞在が短ければ" ? a.stay_short_s : a.stay_long_s) / 3600 : 0;
-  const start = best ? hm(best.w[0]) : 0;
-  let exHtml = "", howHtml = "";   // howHtml：畳んだ「この例の決め方」。締めの近くの注意の後に置く
-  if (ex && ex.back && (state.t !== null || ex.go)) {
-    if (state.t === null) {
-      arr = ex.go.arrive;
-      exHtml += `<h3>通院の例 <span class="small h-cond">（${ex.late ? `受付の始まり ${best.w[0]} の後に着く便で行き` : arr <= start ? `受付の始まり ${best.w[0]} までに着き` : ex.k !== null && !one ? "乗る回数の少ない便でいちばん早く着き" : "いちばん早く着く便で行き"}、${stayH} 時間いて帰る）</span></h3>`;
-      if (ex.late) exHtml += `<p class="small">受付の始まりまでに着く便だと、病院で 1 時間以上待つため、その後の便にしています。</p>`;
-      const exGo = { t: ex.go.leave, rides: ex.go.rides, stop: ex.go.stop, walk: ex.go.walk, legs: ex.go.legs, arrive: ex.go.arrive, src: "tt" };
-      if (!latestGo) goDraw = exGo;
-      exHtml += optionHtml("go", exGo, h, !latestGo, true);
-      if (start - arr >= 20 * 60) exHtml += `<p class="small">受付の始まり（${best.w[0]}）まで、病院で約 ${start - arr >= 3600 ? hours(start - arr) : `${minutes(start - arr)} 分`}待ちます。</p>`;
-    } else exHtml += `<h3>帰り（病院に ${stayH} 時間いたあと）</h3>`;
-    if (!lastBack) backDraw = ex.back;
-    exHtml += optionHtml("back", ex.back, h, !lastBack, true);
-    // 待ちと、仮の家から本当の家を出る時刻は出したまま。例の決め方の説明は畳む（11/25）
-    if (ex.back.t - ex.X >= 20 * 60) exHtml += `<p class="small">${stayH} 時間いたあと（${fmt(ex.X)}）から帰りの便まで、病院で約 ${ex.back.t - ex.X >= 3600 ? hours(ex.back.t - ex.X) : `${minutes(ex.back.t - ex.X)} 分`}待ちます。</p>`;
-    if (state.nearFrom && ex.go) exHtml += `<p class="small">家は「${esc(state.nearFrom.name)}」の近くに仮に置いています。本当の家からは約 ${state.nearFrom.walk} 分歩くので、本当の家を出るのは ${fmt(ex.go.leave - state.nearFrom.walk * 60)} ごろです。</p>`;
-    howHtml = `<details class="more-opts"><summary>この例の決め方</summary><p class="small">${arr < start ? `受付の始まり（${best.w[0]}）` : `病院に着いた ${fmt(arr)} `}から ${stayH} 時間いて、${fmt(ex.X)} より後に病院を出る便です。帰りの最終は ${fmt(one ? r.d1 : r.d)} に病院を出る便です。` +
-      (state.t === null ? `一覧の「遅くとも家を ${fmt((one ? r.go1 : r.go)[best.w[1]])} に出る」は、受付の締めに間に合う最後の時刻です${KUMA ? "" : "（上の「受付の締めに間に合う最も遅い便」）"}。` : "") + `</p></details>`;
-  }
-  // 受付の締めの近くにしか着けないとき（最も早い便で、締めの 10 分前より後。10 分は 11/22 深夜に結果を見る前に決めた）。
-  // 高知市で通院の例を畳むときも、この注意は畳みの外に出す（tightHtml、11/28 回 7 の R7）
-  let tightHtml = "";
-  if (ok) {
-    const m = hm(best.w[1]) - (one ? r.a1 : r.a);
-    if (m < TIGHT_S) tightHtml = `<p class="small caution">${state.t === null ? "最も早い便でも、" : ""}${marginText(one ? r.a1 : r.a, best.w[1])}（〜${best.w[1]}）です。バスが遅れると間に合わないことがあります。</p>`;
-  }
-  const exHead = exHtml.match(/^<h3>(.*?)<\/h3>/);   // 畳むときは、例の見出しを畳みの見出しにする
-  exHtml += (KUMA ? tightHtml : "") + howHtml;
-
-  // 受付の締めに間に合う最も遅い便と、帰りの最終（乗る回数ごと）。通院の例があれば畳む
-  let more = "";
-  if (KUMA) {
-    // 熊本市（試し）：乗る回数ごとの案（data/h の表）は出さない（決め事の B4・B5）。△（片道だけ）は、通院の例の行きと、
-    // 帰りの最終便（d に病院を出る便。now.js の earliestReturn、d に出ると便があることは高知で確かめた）を 1 本ずつ
-    if (ok && !(ex && ex.back) && best.v === "片道だけ") {
-      if (state.t === null && ex && ex.go) {
-        goDraw = { t: ex.go.leave, rides: ex.go.rides, stop: ex.go.stop, walk: ex.go.walk, legs: ex.go.legs, arrive: ex.go.arrive, src: "tt" };
-        more += `<h3>行き（${ex.go.arrive <= start ? `受付の始まり ${best.w[0]} までに着く便` : "いちばん早く着く便"}）</h3>` + optionHtml("go", goDraw, h, true, true);
-        const wait = start - ex.go.arrive;
-        if (wait >= 20 * 60) more += `<p class="small">受付の始まり（${best.w[0]}）まで、病院で約 ${wait >= 3600 ? hours(wait) : `${minutes(wait)} 分`}待ちます。</p>`;
-      }
-      const lb = r.d === null ? null : earliestReturn(T, h, hs, r.d, T.slack, a.end_of_day_s);
-      more += `<h3>帰り（病院を出る最後の便）</h3>`;
-      if (lb) { backDraw = lb; more += optionHtml("back", lb, h, true, true); }
-      const from = state.t === null ? (ex && ex.go ? Math.max(ex.go.arrive, start) : null) : Math.max(r.a, start);
-      more += `<p class="small">${r.d === null ? "その日のうちに家の近くへ帰るバスがありません。"
-        : `帰りの最終は ${fmt(r.d)} に病院を出る便です。${from !== null ? `${from > start ? `病院に着いた ${fmt(from)} ` : `受付の始まり（${best.w[0]}）`}から ${a.stay_short_s / 3600} 時間いると、この便に間に合いません。` : ""}`}</p>`;
-    }
-  } else {
-  if (state.t === null && ok) {
-    const end = best.w[1];
-    const goOpts = goOptsEnd;
-    if (!goDraw) goDraw = latestGo;
-    more += `<h3>行き（受付 〜${end} に間に合う最も遅い便）</h3>`;
-    if (goOpts.length === 0) more += `<p>乗り換え ${a.max_rides - 1} 回までの道のりはありません。</p>`;
-    for (const o of goOpts) more += optionHtml("go", o, h, o === goDraw);
-    const goAll = r.go[end];
-    if (goOpts.length && goAll !== null && goAll > goOpts[goOpts.length - 1].t) {
-      more += `<p class="small">乗り換えを ${a.max_rides} 回以上すれば、家を ${fmt(goAll)} まで遅らせられます。</p>`;
-    }
-  }
-  if (!backDraw) backDraw = lastBack;
-  more += `<h3>帰り（病院を出る最後の便）</h3>`;
-  if (backOpts.length === 0) more += `<p>その日のうちに家の近くへ帰るバスがありません（乗り換え ${a.max_rides - 1} 回まで）。</p>`;
-  for (const o of backOpts) more += optionHtml("back", o, h, o === backDraw);
-  if (backOpts.length && r.d !== null && r.d > backOpts[backOpts.length - 1].t) {
-    more += `<p class="small">乗り換えを ${a.max_rides} 回以上すれば、${fmt(r.d)} まで病院にいられます。</p>`;
-  }
-  }
-  const since = state.t === null ? "その日に" : `${fmt(state.t)} に家を出て`;
-  more += `<p class="small">${since}最も早く着けるのは ${fmt(r.a)}、病院を出て帰れる最後は ${fmt(r.d)}。` +
-    `乗り換えなしだけなら、${r.a1 === null ? "着く便はありません" : `最も早く着くのは ${fmt(r.a1)}`}、` +
-    `${r.d1 === null ? "帰る便はありません" : `帰れる最後は ${fmt(r.d1)}`}。</p>`;
-  // 高知市：最も遅い便・帰りの最終便は初めから開いて、通院の例の上に置く（11/28 回 6 の F3、答えの時刻が畳みの奥にあった）。熊本市・全国の束は今までの並び
-  // 11/28 回 7（R7、家族役「開いた中が長く 2 院目が遠い」）：高知市の通院の例は畳む（答えの枠・最も遅い便・帰りの最終便・締めの近くの注意は出したまま）
-  const exFold = exHtml && ex && ex.back
-    ? `<details class="more-opts ex-d"><summary>${exHead ? exHead[1].replace(/<span class="small h-cond">/, '<span class="h-cond">') : "通院の例"}</summary>${exHtml.replace(/^<h3>.*?<\/h3>/, "")}</details>` : exHtml;
-  html += KUMA ? exHtml + more
-    : tightHtml + (exHtml && ex.back ? `<details class="more-opts" open><summary>受付の締めに間に合う最も遅い便・帰りの最終便</summary>${more}</details>` : more) + exFold;
-  html += pub;
-  // 「出かける前に確かめて」は出したまま、時刻と地図の線の仕組みは畳む（11/25）
-  const before = `出かける前に、時刻表と病院の受付時間（初診は受付の終わりが早いことがあります）を確かめてください。`;
-  if (KUMA) html += `<p class="small">${ttChecked() ? `時刻は時刻表データからの自動計算です（事業者の Web の時刻表と ${ttChecked()[0]} 区間を照らし、照らせた区間はすべて同じでした）。` : "時刻は時刻表データからの自動計算で、事業者の時刻表との照合はしていません。"}${before}</p>` +
-    `<details class="more-opts"><summary>時刻と地図の線について</summary><p class="small">時刻は ${ymd(base.day)}（${esc(base.weekday_of_day)}）の時刻表データで計算しています（${esc(base.weekday_rule.text)}）。` +
-    `地図の線（青が行き、紫が帰り）は、乗る区間を便が停まる停留所の順に直線で結んだものです（${esc(CITY_NAME)}は経路の形のデータを入れていません）。歩く所は点線です。</p></details>`;
-  else html += `<p class="small">${before}</p>` +
-    `<details class="more-opts"><summary>時刻と地図の線について</summary><p class="small">時刻は平日の時刻表データで計算しています（月〜金は同じ便。データの代表の日は ${ymd(base.day)}（${esc(base.weekday_of_day)}）で、同じ便が走る日だけ日付を選べます）。地図の線（青が行き、紫が帰り）は、乗る区間をバスや電車の通る道（時刻表データの経路の形）で描いています。経路の形が使えない区間は乗る所と降りる所を直線で結び、歩く所は点線です。</p></details>`;
-  el.innerHTML = html;
-  if (state.sel === id) state.routeP = drawRoute(h, goDraw, backDraw);
-}
-
-// 病院を開いた中の先頭の答え（11/28 回 6 の F3、見直し役 3 本「遅くとも出る時刻と最終便が畳みの奥、例の時刻が先に目立つ」）。
-// 値は一覧の行（subline）と同じ：乗り換えなしで往復は乗り換えなしの値、片道だけは行きだけ、行けない・停留所なしは出さない
-function answerHtml(h, j, r) {
-  if (!r || !j.best || noHomeStop() || !VERDICTS5.includes(j.kind) || j.kind === "行けない") return "";
-  const w = j.best.w;
-  const one = j.kind === "乗り換えなしで往復";
-  const [a, d] = one ? [r.a1, r.d1] : [r.a, r.d];
-  const lines = [];
-  if (state.t !== null) {
-    if (a !== null) lines.push(`${fmt(state.t)} に家を出ると、病院に <b>${fmt(a)}</b> に着く（受付 〜${w[1]}）`);
-  } else {
-    const go = (one ? r.go1 : r.go)[w[1]];
-    const real = state.nearFrom && go !== null ? `（本当の家からは ${fmt(go - state.nearFrom.walk * 60)} ごろ）` : "";
-    if (go !== null) lines.push(`遅くとも家を <b>${fmt(go)}</b> に出る${real}（受付の締め ${w[1]} に${one ? "乗り換えなしで" : ""}間に合う最後）`);
-  }
-  if (j.kind !== "片道だけ" && d !== null) lines.push(`帰りの最終は、病院を <b>${fmt(d)}</b> に出る便${one ? "（乗り換えなし）" : ""}`);
-  return lines.length ? `<div class="answer">${lines.map((x) => `<p>${x}</p>`).join("")}</div>` : "";
-}
+// 一覧に添える、片道の最短の秒（出さない病院は null。その理由は一覧の下の listNote に書く）
+const shortest = (h) => (burdenOn() && state.bt.get(h.id)) || null;
 
 // 病院の情報（国・県などの公表、11/20）：注意・区分・紹介状なしの特別の料金・救急車の受け入れ件数・外来の特記事項・医療情報ネットへのリンク。
 // 区分は指定・認定の有無だけ（評判ではない）。出どころと時点は「出典」にまとめて書く
@@ -1689,49 +1902,27 @@ function goArrive(h, o) {
   return l[3] + hospWalk(h, l[1]);
 }
 
-// fold が真なら、番号つきの乗り方の手順を <details> に畳む（11/25、「文字が多くてびっくりする」と言われた）。要約の 1 行・線の見本・
-// 乗り換えの長い待ちは畳まずに出す（読む人の動きが変わるので）
-function optionHtml(dir, o, h, drawn, fold) {
-  const S = state.tt.stops;   // 先頭は base.json の stops と同じ並び（h/<ID>.json の道のりもそのまま引ける）
-  const legs = rideSpan(o.legs);
-  const n = legs.filter((l) => l.length === 5).length;
-  const tag = n === 1 ? "乗り換えなし" : `乗り換え ${n - 1} 回`;
-  const items = [];
-  if (dir === "go") {
-    const first = legs[0][0];
-    items.push(`家から「${esc(S[first][0])}」まで歩いて約 ${minutes(first === o.stop ? o.walk : homeWalk(first))} 分`);
-  } else {
-    const first = legs[0][0];
-    items.push(`病院から「${esc(S[first][0])}」まで歩いて約 ${minutes(hospWalk(h, first))} 分`);
-  }
-  // 乗り換えの待ちが長いときは、その手前に「約 N 分待ちます」を出す（11/22 夜、2 時間待つ道のりも往復できる扱いで、
-  // 手順からは待ちが読めなかった。判定は変えない）
-  let at = null;
-  const waits = [];
+// 乗り方の手順 1 つ分（家・病院を出る時刻と、番号つきの手順）
+function optionHtml(dir, o, h) {
+  const S = state.tt.stops, legs = rideSpan(o.legs), n = legs.filter((l) => l.length === 5).length;   // 先頭は base.json の stops と同じ並び（h/<ID>.json の道のりもそのまま引ける）
+  const at = (i) => `「${esc(S[i][0])}」`, first = legs[0][0], last = legs.at(-1)[1], items = [];
+  items.push(dir === "go" ? `家から${at(first)}まで歩いて約 ${minutes(first === o.stop ? o.walk : homeWalk(first))} 分` : `病院から${at(first)}まで歩いて約 ${minutes(hospWalk(h, first))} 分`);
+  let now = null;   // 前の便を降りて、次の乗り場に着いた時刻
   for (const l of legs) {
     if (l.length === 5) {
-      if (at !== null && l[2] - at >= 20 * 60) waits.push(`「${esc(S[l[0]][0])}」で約 ${l[2] - at >= 3600 ? hours(l[2] - at) : `${minutes(l[2] - at)} 分`}`);
-      if (at !== null && l[2] - at >= 20 * 60) items.push(`<span class="wait">「${esc(S[l[0]][0])}」で約 ${l[2] - at >= 3600 ? hours(l[2] - at) : `${minutes(l[2] - at)} 分`}待ちます</span>`);
-      items.push(`<span class="line">「${esc(S[l[0]][0])}」${fmt(l[2])} 発 → 「${esc(S[l[1]][0])}」${fmt(l[3])} 着</span><br>${esc(rideName(l[4], o.src))}`);
-      at = l[3];
+      const wait = now === null ? 0 : l[2] - now;
+      if (wait >= 20 * 60) items.push(`${at(l[0])}で約 ${wait >= 3600 ? hours(wait) : `${minutes(wait)} 分`}待ちます`);
+      items.push(`${at(l[0])}${fmt(l[2])} 発 → ${at(l[1])}${fmt(l[3])} 着<br>${esc(rideName(l[4], o.src))}`);
+      now = l[3];
     } else {
-      if (at !== null) at += l[2];
-      items.push(S[l[0]][0] === S[l[1]][0]
-        ? `「${esc(S[l[0]][0])}」の別の乗り場へ歩いて約 ${minutes(l[2])} 分`
-        : `「${esc(S[l[0]][0])}」から「${esc(S[l[1]][0])}」へ歩いて約 ${minutes(l[2])} 分`);
+      if (now !== null) now += l[2];
+      items.push(S[l[0]][0] === S[l[1]][0] ? `${at(l[0])}の別の乗り場へ歩いて約 ${minutes(l[2])} 分` : `${at(l[0])}から${at(l[1])}へ歩いて約 ${minutes(l[2])} 分`);
     }
   }
-  const last = legs[legs.length - 1][1];
-  if (dir === "go") items.push(`「${esc(S[last][0])}」から病院まで歩いて約 ${minutes(hospWalk(h, last))} 分`);
-  else items.push(`「${esc(S[last][0])}」から家まで歩いて約 ${minutes(homeWalk(last))} 分`);
-  const head = (dir === "go" ? `${tag}：家を ${fmt(o.t)} に出る・病院に ${fmt(goArrive(h, o))} 着`
-    : `${tag}：病院を ${fmt(o.t)} に出る${o.home !== undefined ? `・家に ${fmt(o.home)} 着` : ""}`) +
-    (drawn ? `<span class="drawn ${dir}">地図に${dir === "go" ? "青" : "紫"}の線で表示</span>` : "");   // 押せる札に見えないよう、線の見本と文字だけ（11/21）
-  const ol = `<ol class="legs">${items.map((x) => `<li>${x}</li>`).join("")}</ol>`;
-  if (!fold) return `<div class="opt"><div class="head">${head}</div>${ol}</div>`;
-  return `<div class="opt"><div class="head">${head}</div>` +
-    (waits.length ? `<p class="small"><span class="wait">途中、${waits.join("、")}待ちます。</span></p>` : "") +
-    `<details class="more-opts legs-d"><summary>乗り方を見る（${items.length} 段）</summary>${ol}</details></div>`;
+  items.push(dir === "go" ? `${at(last)}から病院まで歩いて約 ${minutes(hospWalk(h, last))} 分` : `${at(last)}から家まで歩いて約 ${minutes(homeWalk(last))} 分`);
+  return `<div class="opt"><p class="head">${n === 1 ? "乗り換えなし" : `乗り換え ${n - 1} 回`}：` +
+    (dir === "go" ? `家を ${fmt(o.t)} に出る・病院に ${fmt(goArrive(h, o))} 着` : `病院を ${fmt(o.t)} に出る${o.home !== undefined ? `・家に ${fmt(o.home)} 着` : ""}`) +
+    `</p><ol>${items.map((x) => `<li>${x}</li>`).join("")}</ol></div>`;
 }
 
 function homeWalk(stopIdx) {
@@ -1741,110 +1932,110 @@ function homeWalk(stopIdx) {
   return walkSec(distM(state.home.lat, state.home.lon, lat, lon), state.base.assumptions);
 }
 
-// 乗る区間は時刻表データの経路の形で描く（11/22、shape.js。形が使えない区間は直線）。歩く区間は点線の直線
-// 熊本市（試し）は経路の形（shapes.json）が無いので、乗る区間を、便が停まる停留所の順に直線で結ぶ（tt.json の区間をたどる）
-const tripConns = new Map();
-function stopChain(l) {
-  const T = state.tt, S = T.stops;
-  const [from, to, dep, arrT, tr] = l;
-  if (!tripConns.has(tr)) {
-    const xs = [];
-    for (let i = 0; i < T.n; i++) if (T.trip[i] === tr) xs.push(i);
-    tripConns.set(tr, xs);
-  }
-  const xs = tripConns.get(tr);
-  const pts = [[S[from][1], S[from][2]]];
-  let at = from, t = dep;
-  const used = new Set();
-  for (let guard = 0; guard < xs.length && !(at === to && t >= arrT); guard++) {
-    const i = xs.find((k) => !used.has(k) && T.from[k] === at && T.dep[k] >= t);
-    if (i === undefined) break;
-    used.add(i);
-    at = T.to[i]; t = T.arr[i];
-    pts.push([S[at][1], S[at][2]]);
-  }
-  return at === to ? pts : [[S[from][1], S[from][2]], [S[to][1], S[to][2]]];   // たどれなければ乗る所と降りる所の直線
+// ---------- 病院の情報 ----------
+// 届け出の名・受付の全部の枠・公表情報・Google マップと、乗り方の手順（通院の例と、乗る回数ごとの便）
+async function openInfo() {
+  const q = rowOf(state.sel), { h, j } = q, dlg = $("hinfo"), wins = j.windows.length ? j.windows : windowsFor(h, state.day, state.dept).map((w) => ({ w }));
+  $("hinfo-h").textContent = h.name;
+  $("hinfo-body").innerHTML = `<p>${esc(h.address)}${h.url ? `<br>${extLink(h.url, "病院の案内ページ")}` : ""}</p>` +
+    `<h3>受付の時間（${state.date ? mdw(state.date) : `${state.day}曜日`}${state.dept ? `・${esc(state.dept)}` : ""}）</h3>` +
+    (wins.length ? `<ul class="wins">${wins.map(({ w, v }) => `<li>${v ? icon(v) : ""}<span>${w[0]}〜${w[1]}　${v ? esc(word(v, "full")) : ""}` +
+      `${state.dept ? "" : `<span class="small">（${esc(w[2].slice(0, 4).join("・"))}${w[2].length > 4 ? ` ほか ${w[2].length - 4} 科` : ""}）</span>`}</span></li>`).join("")}</ul>` : `<p>受付の情報なし</p>`) +
+    publicInfoHtml(h) + gmapsHtml(h) + `<div id="ways"></div>`;
+  dlg.showModal();
+  dlg.scrollTop = 0;
+  if (!j.best || j.best.v === "行けない" || noHomeStop()) return;
+  $("ways").innerHTML = "<p>道のりを計算しています…</p>";
+  const det = KUMA ? null : await fetch(`data/h/${h.id}.json`).then((r) => r.json()).catch((err) => { console.warn("道のりの表", err); return { go: {}, back: {} }; });
+  await painted();
+  if (dlg.open && rowOf(state.sel) === q) $("ways").innerHTML = waysHtml(q, det);
 }
 
-async function drawRoute(h, go, back) {
-  const P = KUMA ? null : await loadShapes();
-  if (state.sel !== h.id) return;
-  layers.route.clearLayers();
-  const S = state.tt.stops;
-  const draw = (o, color, dash) => {
-    if (!o) return;
-    let prev = [state.home.lat, state.home.lon];
-    const pts = [];
-    for (const l of rideSpan(o.legs)) {
-      const a = [S[l[0]][1], S[l[0]][2]], b = [S[l[1]][1], S[l[1]][2]];
-      const cut = P && l.length === 5 ? cutLeg(P, S, l[0], l[1], l[4], o.src) : null;
-      const line = KUMA && l.length === 5 ? stopChain(l) : cut ? [a, ...cut.pts, b] : [a, b];
-      pts.push(...line);
-      L.polyline(line, { color, weight: l.length === 5 ? 4 : 2, dashArray: l.length === 5 ? null : "3 5", opacity: 0.9, interactive: false }).addTo(layers.route);
-      if (l.length === 5) {
-        L.marker(a, { icon: L.divIcon({ className: "", html: `<span class="leg-label">${esc(S[l[0]][0])} ${fmt(l[2])}</span>`, iconSize: null, iconAnchor: [-6, 10] }), interactive: false }).addTo(layers.route);
-      }
-      prev = b;
-    }
-    return pts;
-  };
-  const pts = [...(draw(go, "#1f5fbf") || []), ...(draw(back, "#7a3fb0") || [])];
-  if (pts.length) {
-    pts.push([state.home.lat, state.home.lon], [h.lat, h.lon]);
-    map.fitBounds(L.latLngBounds(pts), { padding: [30, 30], maxZoom: 15 });
+// 乗り方の手順。det＝高知市だけにある、乗る回数ごとの便の表（data/h）
+function waysHtml({ h, i, j }, det) {
+  const { base, tt: T, comp, t } = state, a = base.assumptions, hs = comp.stops, r = rOf(i), { v, w } = j.best, start = hm(w[0]);
+  const one = v === "乗り換えなしで往復", stay = v === "滞在が短ければ" ? a.stay_short_s : a.stay_long_s;   // 乗り換えなしで往復なら、例も乗り換えなしの便
+  const wait = (sec, text) => (sec >= 20 * 60 ? `<p class="small">${text}、病院で約 ${sec >= 3600 ? hours(sec) : `${minutes(sec)} 分`}待ちます。</p>` : "");
+  const fold = (title, html) => `<details class="more-opts"><summary>${title}</summary>${html}</details>`;
+  const go = (o) => optionHtml("go", { ...o, t: o.leave, src: "tt" }, h);
+  let html = "";
+  // 家を出る時刻を決めたとき：その時刻に出て最も早く着く便と、乗り換えなしで最も早く着く便。家を出る時刻は、その便に間に合う最も遅い時刻
+  if (t !== null && r.a !== null) {
+    const o = latestLeave(T, h, hs, t, r.a, T.slack), o1 = r.a1 === null ? null : latestLeave(T, h, hs, t, r.a1, NO_TRANSFER);
+    const same = o && o1 && o.rides === 1 && o.leave === o1.leave && o.arrive === o1.arrive;
+    html += fold(`行き（${fmt(t)} より後の最初の便）`, (one ? [o1, same ? null : o] : [o, same ? null : o1]).filter(Boolean).map(go).join("") + wait(start - (one ? r.a1 : r.a), `受付の始まり（${w[0]}）まで`));
   }
+  // 高知市の表の案は「出るのが最も遅い」道のりなので、同じ時刻に出たまま早く着く乗り継ぎに替えて示す（now.js の soonerGo・soonerBack）
+  const goOpts = det && t === null ? bestByRides(det.go[w[1]] || {}, hs, a.max_rides, true).map((o) => soonerGo(T, h, o, T.slack) || o) : [];
+  // 通院の例（now.js の exampleVisit）：行きは受付の始まりまでに着く便、帰りは判定と同じ時間いたあとに家に最も早く着く便。
+  // 行きは、受付の終わりまでに着ける最も少ない乗る回数までの便に限る。表の無い市は、同じ回数を時刻表から出す（fewestRides）
+  const kMin = det ? goOpts[0]?.rides ?? null : t === null ? fewestRides(T, h, hs, hm(w[1]), T.slack, a.max_rides) : null;
+  const ex = exampleVisit(T, a, h, hs, v, w, one ? r.a1 : r.a, t, one, kMin);
+  if (ex?.back && (t !== null || ex.go)) {
+    const X = `${stay / 3600} 時間いたあと（${fmt(ex.X)}）`, back = optionHtml("back", ex.back, h) + wait(ex.back.t - ex.X, `${X}から帰りの便まで`);
+    if (t !== null) html += fold(`帰り（病院に ${stay / 3600} 時間いたあと）`, back);
+    else {
+      const arr = ex.go.arrive, how = ex.late ? `受付の始まり ${w[0]} の後に着く便で行き` : arr <= start ? `受付の始まり ${w[0]} までに着き` : ex.k !== null && !one ? "乗る回数の少ない便でいちばん早く着き" : "いちばん早く着く便で行き";
+      html += fold(`通院の例（${how}、${stay / 3600} 時間いて帰る）`, (ex.late ? `<p class="small">受付の始まりまでに着く便だと、病院で 1 時間以上待つため、その後の便にしています。</p>` : "") +
+        go(ex.go) + wait(start - arr, `受付の始まり（${w[0]}）まで`) + back +
+        (state.nearFrom ? `<p class="small">家は「${esc(state.nearFrom.name)}」の近くに仮に置いています。本当の家からは約 ${state.nearFrom.walk} 分歩くので、本当の家を出るのは ${fmt(ex.go.leave - state.nearFrom.walk * 60)} ごろです。</p>` : ""));
+    }
+  } else if (KUMA && t === null && ex?.go) html += fold(`行き（${ex.go.arrive <= start ? `受付の始まり ${w[0]} までに着く便` : "いちばん早く着く便"}）`, go(ex.go) + wait(start - ex.go.arrive, `受付の始まり（${w[0]}）まで`));
+  // 受付の締めに間に合う最も遅い便と、帰りの最終（乗る回数ごと。表の無い市は、帰りの最終の 1 本だけ）
+  if (goOpts.length) {
+    const all = r.go[w[1]];
+    html += fold(`行き（受付 〜${w[1]} に間に合う最も遅い便）`, goOpts.map((o) => optionHtml("go", o, h)).join("") +
+      (all > goOpts.at(-1).t ? `<p class="small">乗り換えを ${a.max_rides} 回以上すれば、家を ${fmt(all)} まで遅らせられます。</p>` : ""));
+  }
+  const backs = det ? bestByRides(det.back || {}, hs, a.max_rides, false).map((o) => soonerBack(T, h, hs, o, T.slack, a.end_of_day_s) || o) : [r.d === null ? null : earliestReturn(T, h, hs, r.d, T.slack, a.end_of_day_s)].filter(Boolean);
+  html += fold("帰り（病院を出る最後の便）", backs.length ? backs.map((o) => optionHtml("back", o, h)).join("") +
+    (det && r.d > backs.at(-1).t ? `<p class="small">乗り換えを ${a.max_rides} 回以上すれば、${fmt(r.d)} まで病院にいられます。</p>` : "") : `<p>その日のうちに家の近くへ帰るバスがありません${det ? `（乗り換え ${a.max_rides - 1} 回まで）` : ""}。</p>`);
+  const checked = ttChecked();
+  return `<h3>乗り方の手順</h3>${html}<p class="small">` + (!KUMA ? "" : checked ? `時刻は時刻表データからの自動計算です（事業者の Web の時刻表と ${checked[0]} 区間を照らし、照らせた区間はすべて同じでした）。` : "時刻は時刻表データからの自動計算で、事業者の時刻表との照合はしていません。") +
+    `出かける前に、時刻表と病院の受付時間（初診は受付の終わりが早いことがあります）を確かめてください。</p>` + fold("時刻と地図の線について", `<p class="small">` + (KUMA
+      ? `時刻は ${ymd(base.day)}（${esc(base.weekday_of_day)}）の時刻表データで計算しています（${esc(base.weekday_rule.text)}）。地図の線（青が行き、朱が帰り）は、乗る区間を便が停まる停留所の順に直線で結んだものです（${esc(CITY_NAME)}は経路の形のデータを入れていません）。`
+      : `時刻は平日の時刻表データで計算しています（月〜金は同じ便。データの代表の日は ${ymd(base.day)}（${esc(base.weekday_of_day)}）で、同じ便が走る日だけ日付を選べます）。地図の線（青が行き、朱が帰り）は、乗る区間をバスや電車の通る道（時刻表データの経路の形）で描いています。経路の形が使えない区間は乗る所と降りる所を直線で結びます。`) + "歩く所には線を引いていません。</p>");
 }
+const hours = (s) => `${Math.floor(s / 3600)} 時間${Math.floor((s % 3600) / 60) ? ` ${Math.floor((s % 3600) / 60)} 分` : ""}`;
 
 // ---------- 地区ごとの通いやすさ（11/22） ----------
 // 250m の地域メッシュごとに、朝 8 時より後に家（メッシュの中心）を出て、水曜の内科の最初の受付（終わりが 12:00 より後なら 12:00）に
 // 間に合い、片道 30 分（または 60 分）以内に着ける病院の数を塗る。作るのは scripts/area_tables.py。段の境と 30 分は色を塗る前に決めた
-// （docs/地区の見方.md）。色は 1 色の濃淡（明るい表示と暗い表示で別の並び。dataviz の検査で隣の段の明るさの差と背景との差を確かめた）
-// 段の並び（0 院 … 40 院以上）に対して、通える病院が少ない地区ほど目立つ色（明るい表示では濃く、暗い表示では明るく）。
-// 11/22 夜に向きを逆にした（多いほど濃いと、取り残された地区が淡くなって目立たない、と見直し役 2 本）
-const AREA_RAMP = {
-  light: ["#082850", "#104281", "#1c5cab", "#2a78d6", "#5598e7", "#86b6ef"],
-  dark: ["#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#184f95"],
-};
-const AREA_CLASSES = [["0 院", 0, 0], ["1〜9 院", 1, 9], ["10〜19 院", 10, 19], ["20〜29 院", 20, 29], ["30〜39 院", 30, 39], ["40 院以上", 40, Infinity]];
-const AREA_COL = { 30: 5, 45: 6, 60: 7 };   // area.json の cells の列：[番号, 緯度, 経度, 住所の点, 停留所なし, c30, c45, c60, 人口, 65 歳以上, 75 歳以上]
-const darkMQ = matchMedia("(prefers-color-scheme: dark)");
-const area = { data: null, layer: null, L: 30 };
-const areaClass = (c) => AREA_CLASSES.findIndex(([, lo, hi]) => lo <= c && c <= hi);
-const areaColor = (k) => AREA_RAMP[darkMQ.matches ? "dark" : "light"][k];
-// 地区の色の層の濃さ（11/25：0.72 では中心部の地名・駅・道が読めなかった。凡例の色見本も同じ濃さで出す。停留所が無い地区の橙は 0.6 のまま）
-const AREA_OPACITY = 0.55;
-const NOSTOP_COLOR = () => (darkMQ.matches ? "#d95926" : "#eb6834");
+// （docs/地区の見方.md）。色は青の濃淡で、通える病院が少ない地区ほど濃い。1 院も無い地区（近くに停留所が無い地区を含む）だけ黒くし、
+// いちばん上に描く。40 院以上は塗っていない所と見分けにくいので、外側に細い枠を付ける
+const AREA_CLASSES = [["1 院も無い", 0, 0, "#121C2B", 1], ["1〜9 院", 1, 9, "#27416E", 0.72], ["10〜19 院", 10, 19, "#4F6A97", 0.72], ["20〜29 院", 20, 29, "#7790B7", 0.72], ["30〜39 院", 30, 39, "#9CB0CE", 0.72], ["40 院以上", 40, Infinity, "#CCD7E7", 1]];
+const AREA_EDGE = "#4F6380", AREA_COL = { 30: 5, 45: 6, 60: 7 };   // area.json の cells の列：[番号, 緯度, 経度, 住所の点, 停留所なし, c30, c45, c60, 人口, 65 歳以上, 75 歳以上]
+const D_LAT = 1 / 960, D_LON = 1 / 640;   // 4 分の 1 地域メッシュ：緯度 7.5 秒・経度 11.25 秒の半分
+const area = { data: null, L: 30, at: null, cell: null };   // at・cell＝押した場所と地区
+const areaPop = map.getContainer().appendChild(document.createElement("section"));   // 押した地区の数を書く枠
+areaPop.className = "area-pop";
+areaPop.hidden = true;
+areaPop.setAttribute("aria-label", "押した地区");
+L.DomEvent.disableClickPropagation(areaPop);
+const about = (x) => (Math.round(x / 100) * 100).toLocaleString("ja-JP");
 const pct = (x) => `${(Math.round(x * 1000) / 10).toFixed(1)}%`;
 
 function setupArea() {
   document.querySelectorAll('input[name="view"]').forEach((r) => r.addEventListener("change", (e) => setView(e.target.value)));
-  document.querySelectorAll('input[name="areaL"]').forEach((r) => r.addEventListener("change", (e) => { area.L = Number(e.target.value); drawArea(); fillArea(); }));
-  darkMQ.addEventListener("change", () => { if (state.view === "area") { drawArea(); fillArea(); } });
+  document.querySelectorAll('input[name="areaL"]').forEach((r) => r.addEventListener("change", (e) => { area.L = Number(e.target.value); drawUnder(); fillArea(); fillAreaPop(); redraw(); }));
   $("area-csv").addEventListener("click", saveAreaCsv);
-  // 地区の吹き出しの「ここを家にして病院を見る」
-  map.on("popupopen", (e) => {
-    const b = e.popup.getElement()?.querySelector("[data-home]");
-    if (b) b.addEventListener("click", () => {
-      const [lat, lon] = b.dataset.home.split(",").map(Number);
-      map.closePopup();
-      document.querySelector('input[name="view"][value="hosp"]').checked = true;
-      setView("hosp");
-      setHome(lat, lon);
-      showResult();
-    });
+  areaPop.addEventListener("click", (e) => {
+    if (!e.target.closest("button")) return;
+    markView("hosp");
+    if (!setHome(area.cell[1], area.cell[2])) show(true);
   });
 }
 
-async function setView(v) {
+function markView(v) {
   state.view = v;
-  document.body.classList.toggle("view-area", v === "area");
-  $("area").hidden = v !== "area";
-  fillQuick();
-  updateBack();
-  for (const l of [layers.hosp, layers.route, layers.home]) {
-    if (v === "area") map.removeLayer(l); else if (!map.hasLayer(l)) l.addTo(map);
-  }
-  if (v !== "area") { if (area.layer) map.removeLayer(area.layer); return; }
+  document.querySelector(`input[name="view"][value="${v}"]`).checked = true;
+  map.closePopup();
+  state.edge.setStyle({ opacity: v === "area" ? 1 : 0.6 });
+}
+async function setView(v) {
+  markView(v);
+  show(true);
+  if (v !== "area") return;
   if (!area.data) {
     $("area-lead").textContent = "地区のデータを読み込んでいます…";
     try {
@@ -1856,69 +2047,111 @@ async function setView(v) {
     }
   }
   if (state.view !== "area") return;
-  drawArea();
+  drawUnder();
   fillArea();
-  const cs = area.data.cells;
-  map.fitBounds(L.latLngBounds(cs.map((c) => [c[1], c[2]])), { padding: [10, 10] });
+  redraw();
 }
 
-function drawArea() {
-  if (!area.data) return;
-  if (area.layer) map.removeLayer(area.layer);
-  const col = AREA_COL[area.L];
-  // tolerance：押した所が地区の縁から 6px 以内なら、その地区の吹き出しを出す（11/28 回 7 の R8、家族役「橙の地区を押しても何も出ない」。
-  // 山あいの橙の地区は 1 マスずつ離れていて、地図を引いた縮尺では 10px ほどしかなく、押した所がマスの間に落ちていた）
-  const renderer = L.canvas({ padding: 0.5, tolerance: 6 });
-  const dLat = 1 / 960, dLon = 1 / 640;   // 4 分の 1 地域メッシュ：緯度 7.5 秒・経度 11.25 秒の半分
-  const surface = darkMQ.matches ? "#1a1a19" : "#fcfcfb";
-  const g = L.layerGroup();
-  for (const c of area.data.cells) {
-    const [, lat, lon, , nostop] = c;
-    const style = nostop
-      // 近くに停留所が無い地区は青の段と別の色（橙、dataviz の分類の 2 番）で塗る（11/23。灰色の薄い網では課題の本体がいちばん目立たない、と
-      // 見直し役 3 本。青の 6 段のどれとも見分けられ、背景との差は 3:1 以上を検査で確かめた）。点線の縁は残す（色に頼らない手がかり）
-      ? { renderer, color: darkMQ.matches ? "#f0a07c" : "#8a3a17", weight: 1, dashArray: "2 3", fillColor: NOSTOP_COLOR(), fillOpacity: 0.6 }
-      : { renderer, color: surface, weight: 0.6, opacity: 0.8, fillColor: areaColor(areaClass(c[col])), fillOpacity: AREA_OPACITY };
-    L.rectangle([[lat - dLat, lon - dLon], [lat + dLat, lon + dLon]], style).bindPopup(() => areaPopup(c)).addTo(g);
+// 地区の塗り（下から）：1〜39 院、40 院以上、白い路線網、1 院も無い地区。同じ段の地区は 1 つの図形にし、横に続くマスはつなげる（マスの間に線が出ない）
+function areaLayers(phone) {
+  if (!area.data) return [];
+  const col = AREA_COL[area.L], boxes = AREA_CLASSES.map(() => []), last = [];   // last＝段ごとの、いま伸ばしている四角
+  for (const c of [...area.data.cells].sort((a, b) => a[1] - b[1] || a[2] - b[2])) {
+    const k = AREA_CLASSES.findIndex(([, , hi]) => c[col] <= hi), q = last[k];
+    if (q && q.lat === c[1] && c[2] - q.east < 0.0035) q.east = c[2];
+    else boxes[k].push(last[k] = { lat: c[1], west: c[2], east: c[2] });
   }
-  area.layer = g.addTo(map);
+  const fill = (k, style) => L.polygon(boxes[k].map(({ lat, west, east }) => [[[lat - D_LAT, west - D_LON], [lat + D_LAT, west - D_LON], [lat + D_LAT, east + D_LON], [lat - D_LAT, east + D_LON]]]),
+    { renderer: underCanvas, interactive: false, smoothFactor: 0, stroke: false, fillColor: AREA_CLASSES[k][3], fillOpacity: AREA_CLASSES[k][4], ...style });
+  return [...[1, 2, 3, 4].map((k) => fill(k)), fill(5, { stroke: true, fill: false, color: AREA_EDGE, weight: 2.2 }), fill(5), ...netLines("area", phone ? 0.7 : 1), fill(0)];
 }
 
-function areaPopup(c) {
-  const [, lat, lon, , nostop, c30, , c60, pop, p65] = c;
-  const n = area.data.hospitals_total;
-  const people = `人口 ${pop} 人（65 歳以上 約 ${p65} 人、令和 2 年）`;
-  const body = nostop
-    ? `<b>この地区は、500m 以内にバス停・電停がありません</b>（地区の真ん中から測っています）。${c30 ? `歩いて行ける病院が ${c30} 院あります。` : ""}`
-    : `朝 8 時より後に家を出て、内科の午前の受付に間に合い、<b>片道 30 分以内</b>に着ける病院：<b>${c30} 院</b>（60 分以内なら ${c60} 院、${n} 院中）`;
-  return `<div class="area-pop"><p>${body}</p><p class="small">${people}。地区（250m 四方）の真ん中の位置で計算しています。` +
-    `病院ごとの表示は「その日のうちに行って帰れるか」（片道の時間は問わない）なので、印の数はこの数と違います。</p>` +
-    `<button type="button" data-home="${lat},${lon}">ここを家にして病院を見る</button></div>`;
+// 押した所の地区。縁から 6px 以内なら当たりにする（山あいの地区は 1 マスずつ離れていて、地図を引くと 10px ほどしかない）
+function cellAt({ lat, lng }) {
+  const w = 256 * 2 ** map.getZoom() / 360, h = w / Math.cos(lat * Math.PI / 180);
+  let best = null, near = 6;
+  for (const c of area.data?.cells ?? []) {
+    const d = Math.hypot(Math.max(Math.abs(lng - c[2]) - D_LON, 0) * w, Math.max(Math.abs(lat - c[1]) - D_LAT, 0) * h);
+    if (d < near) [best, near] = [c, d];
+  }
+  return best;
+}
+function pickArea(at) {
+  const cell = cellAt(at), again = area.at && cell === area.cell;   // 同じ所をもう一度押したら閉じる
+  Object.assign(area, { at: again ? null : at, cell: again ? null : cell });
+  fillAreaPop();
+  redraw();
+}
+function fillAreaPop() {
+  const { at, cell, L: n } = area;
+  areaPop.hidden = !at;
+  if (!at) return;
+  if (!cell) {
+    areaPop.innerHTML = `<p class="small">${pointInRing(at.lng, at.lat, state.ring)
+      ? "ここは人の住む地区（国勢調査で人口のある 250m 四方）ではないので、色を塗っていません。色の付いたマスを押すと、その地区の数が出ます。"
+      : `${CITY_NAME}の外です。地区ごとの表示は${CITY_NAME}の中だけです。`}</p>`;
+    return;
+  }
+  const [, , , , nostop, c30, , c60, pop, p65] = cell;
+  areaPop.innerHTML = `<p><b>${nostop ? "500m 以内に停留所なし" : `片道 ${n} 分以内に ${cell[AREA_COL[n]]} 院`}</b><br>` +
+    (nostop ? (c30 ? `歩いて行ける病院が ${c30} 院<br>` : "") : n < 60 ? `60 分以内なら ${c60} 院<br>` : "") +
+    `人口 ${pop} 人<br>65 歳以上 約 ${p65} 人</p><button type="button">ここを家にする</button>`;
 }
 
+// 塗りの上に重ねる物：町の名と、押した地区から枠までの線。引いた地図では、市の形が分かる 8 つの町の名だけを出す
+const AREA_TOWNS = ["はりまや町", "長浜", "一宮東町", "五台山", "介良", "重倉", "土佐山", "鏡今井"];
+function areaOver(px, width, height) {
+  const put = [];
+  let line = "";
+  if (area.at) {
+    const { at: { lat, lng }, cell: c } = area, [x0, y0] = px(c ? [c[1] + D_LAT, c[2] - D_LON] : [lat, lng]), [x1, y1] = px(c ? [c[1] - D_LAT, c[2] + D_LON] : [lat, lng]);
+    // 枠は左下に出す。押した所が枠に隠れるなら右上
+    areaPop.classList.remove("alt");
+    const on = map.getContainer().getBoundingClientRect(), box = () => { const r = areaPop.getBoundingClientRect(); return [r.left - on.left, r.top - on.top, r.right - on.left, r.bottom - on.top]; };
+    let b = box();
+    if (x0 < b[2] + 12 && y1 > b[1] - 12) { areaPop.classList.add("alt"); b = box(); }
+    put.push(b);
+    const x = clamp((x0 + x1) / 2, b[0] + 8, b[2] - 8), y = clamp((y0 + y1) / 2, b[1] + 8, b[3] - 8), d = `M${x} ${y}L${clamp(x, x0, x1)} ${clamp(y, y0, y1)}`;
+    line = `<path d="${d}" stroke="#fff" stroke-width="5"/><path d="${d}" stroke="#121C2B" stroke-width="2"/>`;
+    // 淡い色の地区でも見えるように、白い縁の外に黒を細く足す
+    if (c) line += [["#121C2B", 4.6], ["#fff", 2.6]].map(([color, w]) => `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" fill="none" stroke="${color}" stroke-width="${w}"/>`).join("");
+  }
+  const far = map.getZoom() < map.getBoundsZoom(state.edge.getBounds()) + 0.5;
+  const towns = AREA_TOWNS.map((n) => state.towns.find((q) => q.name === n)).filter(Boolean).concat(far ? [] : state.towns);
+  return towns.map(({ name, lat, lon }) => {
+    const [x, y] = px([lat, lon]), w = 7 * name.length + 4, q = [x - w, y - 11, x + w, y + 9];
+    if (q[0] < 0 || q[1] < 0 || q[2] > width || q[3] > height || put.some((b) => q[0] < b[2] && q[2] > b[0] && q[1] < b[3] && q[3] > b[1])) return "";
+    put.push(q);
+    return words(x, y + 5, esc(name), 14, { anchor: "middle", halo: 5 });
+  }).join("") + line;
+}
+
+// 段の表と文。棒は 65 歳以上の割合で、長さの目盛りは片道の時間ごとに、いちばん多い段が入る 5% 刻みにする
 function fillArea() {
   if (!area.data) return;
-  const cs = area.data.cells, col = AREA_COL[area.L];
+  const cs = area.data.cells, { L: n } = area, col = AREA_COL[n];
   const sum = (f, w) => cs.reduce((t, c) => t + (f(c) ? c[w] : 0), 0);
   const P = sum(() => true, 8), P65 = sum(() => true, 9);
-  const ns = (w) => sum((c) => c[4], w);
-  const low = (w) => sum((c) => c[col] <= 9, w);
-  const none = (w) => sum((c) => c[col] === 0, w);
-  $("area-lead").innerHTML =
-    `高知市の 65 歳以上 約 ${Math.round(P65 / 1000) / 10} 万人のうち <b>${pct(none(9) / P65)}</b> は、朝 8 時より後に家を出て片道 ${area.L} 分以内に着ける内科の病院が 1 院も無い地区に住んでいます（そのうち家から 500m 以内にバス停・電停が無い地区が ${pct(sum((c) => c[col] === 0 && c[4], 9) / P65)}。停留所が無い地区は全部で ${pct(ns(9) / P65)} で、歩いて行ける病院がある所は 0 院に入りません）。` +
-    `9 院以下まで広げると <b>${pct(low(9) / P65)}</b> です。地区を押すと数が出ます。`;
-  const rows = AREA_CLASSES.map(([name, lo, hi], k) => {
-    const f = (c) => !c[4] && lo <= c[col] && c[col] <= hi;
-    return `<li><span class="sw" style="background:${areaColor(k)};opacity:${AREA_OPACITY}" aria-hidden="true"></span><span><b>${name}</b>　人口の ${pct(sum(f, 8) / P)}（65 歳以上の ${pct(sum(f, 9) / P65)}）</span></li>`;
+  const old = (f) => sum(f, 9) / P65, zero = (m) => old((c) => c[AREA_COL[m]] === 0), noBus = old((c) => c[col] === 0 && !c[4]);
+  $("area-lead").innerHTML = `<b>黒い地区</b>からは、<span class="nw">朝 8 時より</span>後に家を出て<span class="nw">片道 ${n} 分以内に</span>着ける内科の病院が <span class="nw">1 院も</span>ありません。` +
+    `<b><span class="nw">65 歳以上の</span> ${pct(zero(n))}<span class="nw">（約 ${about(zero(n) * P65)} 人）</span></b>がここに住んでいます。高知市の人口のある地区を、250m 四方で塗りました。`;
+  for (const el of document.querySelectorAll("[data-zero]")) el.textContent = pct(zero(el.dataset.zero));
+  $("area-more").textContent = `60 分まで延ばしても ${pct(zero(60))} が残ります。ほとんどが、近くに停留所の無い地区です。`;
+  const rows = AREA_CLASSES.map(([name, lo, hi, color, alpha], k) => {
+    const f = (c) => lo <= c[col] && c[col] <= hi;
+    return { name, v: old(f), all: sum(f, 8) / P, css: `--c:${color}${Math.round(alpha * 255).toString(16)}${k === 5 ? `;--e:${AREA_EDGE}` : ""}`,
+      note: k ? "" : `<small>500m 以内に停留所なし ${pct(old((c) => c[col] === 0 && c[4]))}、停留所はあるが ${n} 分以内の便なし ${noBus < 0.0005 ? `${(noBus * 100).toFixed(2)}%` : pct(noBus)}</small>` };
   });
-  rows.push(`<li><span class="sw nostop" aria-hidden="true"></span><span><b>近くにバス停・電停が無い</b>（500m 以内）　人口の ${pct(ns(8) / P)}（65 歳以上の ${pct(ns(9) / P65)}）</span></li>`);
-  $("area-legend").innerHTML = rows.join("");
+  $("area-legend").style.setProperty("--m", Math.ceil(Math.max(...rows.map((r) => r.v)) * 20) * 5);
+  $("area-legend").innerHTML = rows.map(({ name, v, all, css, note }) => `<li style="${css};--v:${v * 100}"><span class="sw" aria-hidden="true"></span><b>${name}</b><span class="val"><span class="visually-hidden">65 歳以上のうち </span><i aria-hidden="true"></i>${pct(v)}</span><span class="pop"><span class="visually-hidden">人口のうち </span>${pct(all)}</span>${note}</li>`).join("");
   $("area-note").innerHTML =
-    `色が${darkMQ.matches ? "明るい" : "濃い"}地区ほど、通える病院が少ない地区です。` +
-    `片道 ${area.L} 分以内に着ける、水曜に内科の受付がある病院の数（${area.data.hospitals_total} 院中。歩いて行ける病院も数える）。` +
+    `色が濃い地区ほど、通える病院が少ない地区です。黒い地区は、片道 ${n} 分以内に着ける内科の病院が 1 院も無い地区です。` +
+    `家から 500m 以内にバス停・電停が無い地区は、65 歳以上で全部で ${pct(old((c) => c[4]))} です。そのうち歩いて行ける病院がある所は、黒い地区に入りません。片道 ${n} 分以内に着ける病院が 9 院以下まで広げると ${pct(old((c) => c[col] <= 9))} です。` +
+    `数えたのは、片道 ${n} 分以内に着ける、水曜に内科の受付がある病院の数（${area.data.hospitals_total} 院中。歩いて行ける病院も数える）。` +
     `受付は内科の最初の枠で、終わりが 12:00 より後なら 12:00 まで。帰りのバスは数に入れていません（11/21 の計測では、停留所の周りの 450 か所・片道 45 分で「着いて 3 時間後に帰れる」を足しても足さなくても、家ごとの数の相関係数は 1.00 でした。今の決まりと 30 分では数え直していません）。` +
     `片道の時間は家から病院の入口までで、家を出る時刻をバスに合わせたときの値です（最初の停留所で待つ時間はほぼ入らず、乗り換えの待ちは入ります）。` +
-    `地区は 250m 四方の地域メッシュで、人の住む（国勢調査で人口のある）地区だけを塗っています。同じ地区でも、家の場所で数は変わります。` +
+    `地区は 250m 四方の地域メッシュで、人の住む（国勢調査で人口のある）地区だけを塗っています。地区の真ん中の位置で計算しているので、同じ地区でも、家の場所で数は変わります。` +
+    `病院ごとの表示は「その日のうちに行って帰れるか」（片道の時間は問わない）なので、印の数はこの数と違います。` +
     `30 分は、外来患者の 7 割が片道 30 分未満だった厚生労働省の受療行動調査（平成 8 年）から置きました。` +
     // 11/22 夜に scripts/area_tables.py を base.json の home_m だけ 300 にして流した値（一度だけ流した。人口・65 歳以上で数える）
     `家から停留所までを直線で 500m でなく 300m までにすると、停留所が無い地区に住む人は 24.3%（65 歳以上 25.1%）になります。` +
@@ -1961,43 +2194,16 @@ async function fillHeadline() {
   // 11/22 夜：「9 院以下」は問題を示す数に見えない（見直し役）ので、「1 院も無い」（停留所が無い地区を含む）を先に出す
   const none = cs.reduce((t, c) => t + (c[5] === 0 ? c[9] : 0), 0);
   const noneNs = cs.reduce((t, c) => t + (c[5] === 0 && c[4] ? c[9] : 0), 0);   // 停留所が無い地区（歩いて行ける病院のある地区は 0 院に入らない）
-  const el = $("headline");
-  // 11/28 回 7（R2、見直し役・家族役「PC の最初の画面に冒頭の数字と『地図に出すもの』が無い」）：PC では 1 文目と「地区ごとに見る」だけを出し、
-  // 2 文目からは「続きを読む」で開く（.hl-rest、style.css）。文と数は変えない。スマホは今までどおり全部出す
-  el.innerHTML = `<span class="hl-lead">高知市の 65 歳以上 約 ${Math.round(P65 / 1000) / 10} 万人のうち <b>${pct(none / P65)}（約 ${(Math.round(none / 100) * 100).toLocaleString("ja-JP")} 人）</b>は、朝 8 時より後に家を出て片道 30 分以内に着ける内科の病院が 1 院も無い地区に住んでいます。</span>` +
-    `<span class="hl-rest" id="hl-rest">そのうち ${pct(noneNs / P65)} は家から 500m 以内にバス停・電停が無い地区、${pct((none - noneNs) / P65)} は停留所があっても 30 分以内に着ける便が無い地区です。` +
-    // 試作 V1（11/24 夜）：家を出る時刻で答えが変わることを冒頭で示す。数は 11/22 深夜に式を先に決めて
-    // 数えた値（data/base.json・area.json は 11/22 19:05 から変わっていない）。
-    // 27.3% には ○（1 時間なら往復）の 6.0% が入るので「3 時間いて往復できない」と書く（見比べ役）。地区ごとの表示では隠す
-    `<span class="hl-time"><br>同じ家でも、家を出る時刻で答えが変わります。水曜に家を 13 時に出ると、バスで着ける内科の病院のうち <b>27.3%</b> には、3 時間いて往復することができません（うち 18.5% は受付がもう終わっている病院。65 歳以上の人数で重み）。</span></span>` +
-    ` <button type="button" class="link-btn hl-more-btn" aria-expanded="false" aria-controls="hl-rest">続きを読む</button>` +
-    ` <button type="button" class="link-btn" data-toarea>地区ごとに見る</button>`;
-  el.hidden = false;
-  el.querySelector(".hl-more-btn").addEventListener("click", (e) => {
-    const open = el.classList.toggle("hl-open");
-    e.currentTarget.setAttribute("aria-expanded", String(open));
-    e.currentTarget.textContent = open ? "続きを閉じる" : "続きを読む";
-  });
-  el.querySelector("[data-toarea]").addEventListener("click", () => {
-    document.querySelector('input[name="view"][value="area"]').checked = true;
-    setView("area");
-    showMapOnPhone();
-  });
+  const share = `${pct(none / P65)}<span class="nw">（約 ${about(none)} 人）は、</span><span class="nw">朝 8 時より</span>後に家を出て<span class="nw">片道 30 分以内に</span>着ける内科の病院が <span class="nw">1 院も</span>無い地区に住んでいます。`;
+  $("headline").innerHTML = `高知市の <span class="nw">65 歳以上の</span> ${share}`;
+  $("headline").hidden = false;
+  // 続きの数は「入っていないもの・前提・出典」の中に置く。家を出る時刻の数は、式を先に決めて数えた値（data/base.json・area.json は 11/22 19:05 から変わっていない）。
+  // 27.3% には「滞在が短ければ」の 6.0% が入るので「3 時間いて往復できない」と書く
+  $("city-data").querySelector("details").insertAdjacentHTML("beforeend", `<p>高知市の 65 歳以上 約 ${Math.round(P65 / 1000) / 10} 万人のうち ${share}そのうち ${pct(noneNs / P65)} は家から 500m 以内にバス停・電停が無い地区、${pct((none - noneNs) / P65)} は停留所があっても 30 分以内に着ける便が無い地区です。</p>` +
+    `<p>同じ家でも、家を出る時刻で答えが変わります。水曜に家を 13 時に出ると、バスで着ける内科の病院のうち <b>27.3%</b> には、3 時間いて往復することができません（うち 18.5% は受付がもう終わっている病院。65 歳以上の人数で重み）。</p>`);
 }
 
-// 家を置いたら、地図のすぐ下に結果の要約（11/22 夜、要約が地図から 1,900px 下にあった）
-function fillQuick() {
-  const el = $("quick");
-  if (!state.comp || state.view === "area") { el.hidden = true; return; }
-  const near = state.nearFrom ? `<br><span class="near-note">「${esc(state.nearFrom.name)}」の近くを仮の家にした結果です（本当の家から歩いて約 ${state.nearFrom.walk} 分）。</span>` : "";
-  // 「片道 30 分以内に着ける内科の病院 N 院」は外した（11/28 回 6 の F5。一覧の数と食い違って見えた。地区ごとの表示には残る）
-  el.innerHTML = `<b>結果</b>：${esc($("summary").textContent)}${near} <button type="button" class="link-btn" data-tolist>病院の一覧へ ↓</button>`;
-  el.hidden = false;
-}
-
-// 近い停留所を仮の家にしたときの注意（家の欄の先頭と結果の要約）
-function showNearNote() {
-  const f = state.nearFrom;
-  if (!f) return;
-  $("home").insertAdjacentHTML("afterbegin", `<span class="near-note">家は「${esc(f.name)}」の近くに仮に置いています。本当の家からはここまで歩いて約 ${f.walk} 分かかるので、家を出る時刻はその分早くなります。</span><br>`);
-}
+init().catch((err) => {
+  say("データを読み込めませんでした。ページを読み込み直してください。");
+  console.error(err);
+});

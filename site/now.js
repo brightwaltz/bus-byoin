@@ -289,6 +289,30 @@ export function latestLeaveK(T, h, hs, t, A, slack, k) {
   return { ...best, arrive, x, legs, rides: legs.filter((l) => l.length === 5).length };
 }
 
+// 表の道のり（data/h の go・back を bestByRides で選んだ案 o）と同じ時刻に出たまま、同じ乗る回数までで最も早く着く道のり（12/24）。
+// 表は「出るのが最も遅い」ように後ろから組むので、乗り換えの後も間に合う中で最も遅い便に乗る形になり、帰りの最終で「約 2 時間待ちます」と
+// 出る例があった（長浜の家と高知医療センター：18:32 に出て 21:23 着。同じ 18:32 の便から 19:24 に着ける）。出る時刻と判定は変わらない。
+// 確かめは tests/js_sooner_check.mjs
+export function soonerGo(T, h, o, slack) {
+  const fk = forwardK(T, o.stop, o.t + o.walk, slack, o.rides);
+  const [arrive, x, r] = hospitalArrivalK(fk, h.near, o.rides);
+  if (r < 0) return null;
+  const legs = journeyK(T, fk, r, x);
+  return { ...o, legs, arrive, rides: legs.filter((l) => l.length === 5).length, src: "tt" };
+}
+export function soonerBack(T, h, hs, o, slack, endOfDay = 108000) {
+  const x = o.legs[0][0], near = h.near.find(([s]) => s === x);
+  if (!near) return null;
+  const fk = forwardK(T, x, o.t + near[1], slack, o.rides);
+  let best = null;
+  fk.R.forEach(({ veh }, i) => {
+    for (const [, s, w] of hs) if (veh[s] <= endOfDay && (best === null || veh[s] + w < best.home)) best = { home: veh[s] + w, stop: s, walk: w, r: i + 1 };
+  });
+  if (best === null) return null;
+  const legs = journeyK(T, fk, best.r, best.stop);
+  return { ...o, stop: best.stop, walk: best.walk, legs, home: best.home, rides: legs.filter((l) => l.length === 5).length, src: "tt" };
+}
+
 // 家を t 以後に出て、k 本以下の乗り物で病院に最も早く着く時刻（家の標柱ごとに歩く秒の後に立つ）
 function earliestK(T, h, hs, slack, k, t = 0) {
   let best = INF;
